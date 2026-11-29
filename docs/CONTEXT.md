@@ -1,5 +1,9 @@
 # 优雷卡助手：开发 context
 
+2026-11-29 用户明确要求推送0.9.3：main版本统一为0.9.3、程序集及清单0.9.3.0，README仅校正版本和已核实过期说明，更新日志归入0.9.3。发布脚本合并本机两处恒冰实挖点位（共148点，恒冰56/涌火58/丰水34），同步testing点位并维护testing中的数量断言，main未加入测试代码。Debug隔离构建及Release正式打包均零警告零错误，新增数据后230项地图/FATE回归通过。dist/v0.9.3/ULKHelper-0.9.3.0.zip及SHA256、根库链与dist库链已生成并核对，包内DLL与Release一致、无测试类型/PDB/卫月运行库，旧dist版本保留。构建编号0.9.3+production.1.f04119fffe76aad10efd86ed1d447d307bce476b；ZIP SHA256=f6c2bec3d964af4ab9446f6a27bcb0f5f318a085d468807ff4102d033d64561b。用户授权将本次版本、包、文档和39份测试产物移出索引的整理提交并推送main，testing工作区与未提交内容保留；1.0仍按原验收表待实机。原始验证artifacts/diagnostics/release-0.9.3-20261129/package-verification.json。
+
+2026-11-29 发布准备检查：main与GitHub main均为f04119f（提交标题0.9.2），检查开始时工作区干净，实际csproj/清单/库链/最新dist仍0.4.4.0。主线Debug/Release隔离构建零警告零错误，编号0.4.4+production.1.f04119fffe76aad10efd86ed1d447d307bce476b；七组既有离线用例以main业务源码运行，共1011项通过（自动化606含testing工具自检、地图230、库存34、文理24、天气22、正式设置11、命令84）。正式程序集无测试页/持续录制/模拟库存类型。39个误跟踪的测试构建、预览截图及检查日志逐一保留并校验到testing，main仅暂存移出索引，原文件仍在；增加忽略规则，第三方来源与许可保留。testing仍是旧提交基线加大量未提交同步，不重置或整树覆盖main。功能规模可规划1.0，但逐米跳崖、最新兔子闭环、跟车/原生邀请及成品升级尚缺修复后的实机验收，当前不建议正式发布1.0。审核与更新列表草稿docs/RELEASE_READINESS_1.0.md；测试范围在testing/docs/TEST_PLAN_1.0_20261129.md；原始结果artifacts/diagnostics/release-readiness-20261129。保留用户README文案，仅列出0.4.4/旧元灵巡查/选择时回查等过期内容待最终校对；没有改产品逻辑、改版本、运行正式打包脚本、加载游戏、提交或推送。
+
 2026-11-29 自动兔子 FATE 先用普通攻击逐只拉怪，按本场曾观测到的存活敌对小怪核对本人仇恨列表。已观测怪暂时消失或无法选中时仍计入，确认死亡才移除。所有记录中的存活怪连续一秒有仇恨后才选择幸福兔中心约 25 米、仍在 FATE 圈内的站位，到点再开 RSR。移动中若出现漏拉、新怪或仇恨读数不可用，则停止外移重新确认。未加载过的怪无法从本地对象表确认。main 与 testing 的 Debug/Release 隔离构建均零警告零错误，606 项离线检查通过。开发编号 0.4.4-worker-bunny-aggro.1，测试 DLL 为 dist/debug/bunny-aggro-1/ULKHelper.dll，待实机复测。
 
 2026-11-29 恒冰自动接受组队邀请修复。实机聊天日志确认入队邀请后的 68 毫秒出现 `/join` 当前无法使用。改为本机 API 15 的 `InfoProxyPartyInvite.RespondToInvitation` 原生应答，岛内框架线程执行，按邀请时间、服务器与名字去重，客户端返回失败时最多共尝试三次。main 和 testing 各完成 Debug/Release 隔离构建，零警告零错误。开发编号 0.4.4-worker-party-accept.1，测试 DLL 为 dist/debug/party-accept-1/ULKHelper.dll，待下一次实机邀请确认入队。

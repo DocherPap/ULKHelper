@@ -11,5 +11,10 @@
 /artifacts/main-debug-validation/
 /artifacts/navigation-audit-*/
 /artifacts/cliff-audit-*/
+/artifacts/p0-cliff-stop-build/
+/artifacts/worker-*/
+/artifacts/*-api.txt
+/artifacts/*-checks.txt
+/artifacts/inspect-build.txt
 /artifacts/wind-camp-floor-checks.txt
 /temp/

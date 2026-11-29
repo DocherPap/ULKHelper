@@ -885,5 +885,25 @@
     "Exact": true,
     "Origin": 0,
     "ObservedAt": "2026-11-08T23:25:10.0745937-07:00"
+  },
+  {
+    "Territory": 763,
+    "Id": "local-14fff0aa312b43baa0a65fd83fcaa3f5",
+    "X": 31.829794,
+    "Y": 20.736252,
+    "Height": -679.7207,
+    "Exact": true,
+    "Origin": 0,
+    "ObservedAt": "2026-11-29T01:59:00.8591391-07:00"
+  },
+  {
+    "Territory": 763,
+    "Id": "local-41fd2059295f4e8cb38c0296894ca5f9",
+    "X": 32.38775,
+    "Y": 28.614052,
+    "Height": -730.61035,
+    "Exact": true,
+    "Origin": 0,
+    "ObservedAt": "2026-11-28T06:56:52.3132636-07:00"
   }
 ]

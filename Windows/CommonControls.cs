@@ -17,7 +17,7 @@ internal static class CommonControls
     }
 
     // Called inside a table, advancing to the two communication cells.
-    public static void DrawShoutButtons(IAutomationHelpers helpers, IFateMapProvider maps)
+    public static void DrawShoutButtons(IAutomationHelpers helpers, IFateMapProvider maps, float height = 0)
     {
         var snapshot = maps.Snapshot;
         var island = maps.Islands.FirstOrDefault(i => i.Territory == snapshot.CurrentTerritory);
@@ -26,10 +26,10 @@ internal static class CommonControls
             ? new(island.Territory, island.MapId, MapProjection.MapToWorld(point.Position, island), "最后已知元灵") : null;
         ImGui.TableNextColumn();
         ImGui.BeginDisabled(destination == null);
-        if (ImGui.Button("发送元灵坐标", new Vector2(-1, 0))) helpers.RunCommon(CommonAction.Elemental, destination);
+        if (ImGui.Button("发送元灵坐标", new Vector2(-1, height))) helpers.RunCommon(CommonAction.Elemental, destination);
         ImGui.EndDisabled();
         ImGui.TableNextColumn();
-        if (ImGui.Button("发送求救", new Vector2(-1, 0))) helpers.RunCommon(CommonAction.Rescue);
+        if (ImGui.Button("发送求救", new Vector2(-1, height))) helpers.RunCommon(CommonAction.Rescue);
     }
 
     public static void DrawMount(IAutomationHelpers helpers, bool compact = false)

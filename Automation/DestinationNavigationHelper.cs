@@ -11,7 +11,6 @@ internal interface INavigationMesh
     Vector3? Ground(Vector3 position, bool unknownHeight);
     Task<List<Vector3>> FindPath(Vector3 from, Vector3 to, CancellationToken cancellation);
     bool? ClearCliffDrop(CliffDrop drop) => null;
-    bool? ClearCliffStep(Vector3 player, Vector3 target) => null;
     bool IsCliffGrounded(Vector3 player) => false;
     void Move(List<Vector3> route);
     void Stop();
@@ -32,6 +31,7 @@ internal sealed class DestinationNavigationHelper(INavigationMesh mesh) : IDispo
     private bool relaxedArrival;
     private float? verifiedEndpointTolerance;
     private bool expandGroundSearch;
+    private bool randomGroundSearch;
     private Vector3 progressPosition;
     private DateTimeOffset progressAt;
     private List<Vector3> issued = [];
@@ -45,7 +45,7 @@ internal sealed class DestinationNavigationHelper(INavigationMesh mesh) : IDispo
 
     public MapDestination? TakeArrival() { var value = arrival; arrival = null; return value; }
 
-    public void Start(MapDestination goal, WorldContext world, Vector3 player, IReadOnlyList<FateEntry> fates, DateTimeOffset now, bool waitWithoutFate = true, float arrivalRadius = 3, bool unknownHeight = true, bool relaxedArrival = false, float nearbyGroundRadius = 25, Func<Vector3, bool>? groundFilter = null, float? verifiedEndpointTolerance = null, float? groundSearchRadius = null, bool expandGroundSearch = false)
+    public void Start(MapDestination goal, WorldContext world, Vector3 player, IReadOnlyList<FateEntry> fates, DateTimeOffset now, bool waitWithoutFate = true, float arrivalRadius = 3, bool unknownHeight = true, bool relaxedArrival = false, float nearbyGroundRadius = 25, Func<Vector3, bool>? groundFilter = null, float? verifiedEndpointTolerance = null, float? groundSearchRadius = null, bool expandGroundSearch = false, bool randomGroundSearch = false)
     {
         if (Active) { Status = "请先停止当前导航。"; return; }
         if (goal.Territory != world.Territory || goal.Map != world.Map) { Status = "目的地不在当前地图。"; return; }
@@ -57,6 +57,7 @@ internal sealed class DestinationNavigationHelper(INavigationMesh mesh) : IDispo
             destination = goal; unknownDestinationHeight = unknownHeight;
             this.groundFilter = groundFilter;
             this.expandGroundSearch = expandGroundSearch;
+            this.randomGroundSearch = randomGroundSearch;
             this.relaxedArrival = relaxedArrival;
             this.verifiedEndpointTolerance = verifiedEndpointTolerance;
             this.nearbyGroundRadius = groundSearchRadius is { } radius
@@ -96,14 +97,15 @@ internal sealed class DestinationNavigationHelper(INavigationMesh mesh) : IDispo
             if (path != null)
             {
                 if (!path.IsCompleted) return;
-                endpoint.TakeDestination(out var result, verifiedEndpointTolerance ?? 3);
+                endpoint.TakeDestination(out var result, verifiedEndpointTolerance ?? (randomGroundSearch ? .5f : 3));
                 path = null;
                 cancellation?.Dispose(); cancellation = null;
                 if (mesh.Busy || mesh.Route.Count > 0) { Stop("寻路期间出现其他导航任务，已停止。"); return; }
                 if (result.Count == 0 || groundFilter?.Invoke(result[^1]) == false)
                 {
-                    if (nearbyGroundRadius > 0 && TryNearbyGround(player)) return;
-                    Stop(nearbyGroundRadius > 0 ? "目标附近未找到完整可达路径。" : "未找到到达终点的完整路径。");
+                    if ((randomGroundSearch || nearbyGroundRadius > 0) && TryNearbyGround(player)) return;
+                    Stop(randomGroundSearch ? $"线索目标及周围 {NavigationGround.RandomSearchLimit} 米内未找到完整可达路径。"
+                        : nearbyGroundRadius > 0 ? "目标附近未找到完整可达路径。" : "未找到到达终点的完整路径。");
                     return;
                 }
                 issued = result.ToList();
@@ -159,8 +161,9 @@ internal sealed class DestinationNavigationHelper(INavigationMesh mesh) : IDispo
     {
         if (mesh.Busy || mesh.Route.Count > 0) { Stop("vnavmesh 正被其他任务使用。"); return; }
         requestedGround = target;
-        endpoint.Start(target, unknownHeight, nearbyGroundRadius, groundFilter, expandGroundSearch);
-        if (!TryNearbyGround(player)) Stop($"目标及周围 {nearbyGroundRadius:0.#} 米内未找到可行走地面。");
+        endpoint.Start(target, unknownHeight, nearbyGroundRadius, groundFilter, expandGroundSearch, randomGroundSearch);
+        if (!TryNearbyGround(player))
+            Stop($"目标及周围 {(randomGroundSearch ? NavigationGround.RandomSearchLimit : nearbyGroundRadius):0.#} 米内未找到可行走地面。");
     }
 
     private bool TryNearbyGround(Vector3 player)
@@ -207,6 +210,34 @@ internal sealed class DestinationNavigationHelper(INavigationMesh mesh) : IDispo
 internal static class NavigationGround
 {
     public const float SearchRadius = 25;
+    public const int RandomSearchLimit = 50;
+
+    public static IEnumerable<Vector3> RandomCandidates(INavigationMesh mesh, Vector3 target, bool unknownHeight)
+    {
+        const int radiusStep = 5;
+        const int samplesPerRadius = 12;
+        var seen = new HashSet<Vector3>();
+        if (mesh.Ground(target, unknownHeight) is { } exact && Valid(exact, .1f))
+        {
+            seen.Add(exact);
+            yield return exact;
+        }
+        for (var radius = radiusStep; radius <= RandomSearchLimit; radius += radiusStep)
+        {
+            for (var i = 0; i < samplesPerRadius; i++)
+            {
+                var angle = Random.Shared.NextSingle() * MathF.Tau;
+                var distance = radius * MathF.Sqrt(Random.Shared.NextSingle());
+                var sample = target + new Vector3(MathF.Cos(angle), 0, MathF.Sin(angle)) * distance;
+                if (mesh.Ground(sample, unknownHeight) is { } point && Valid(point, radius) && seen.Add(point))
+                    yield return point;
+            }
+        }
+
+        bool Valid(Vector3 point, float radius) => NavigationRules.Finite(point)
+            && NavigationRules.Distance(point, target) <= radius
+            && (unknownHeight || MathF.Abs(point.Y - target.Y) <= 8);
+    }
     public static IEnumerable<Vector3> Candidates(INavigationMesh mesh, Vector3 target, bool unknownHeight, float radius = SearchRadius, bool expandOnce = false)
     {
         var seen = new HashSet<Vector3>();
@@ -247,11 +278,13 @@ internal sealed class NavigationEndpoint(INavigationMesh mesh)
     private IEnumerator<Vector3>? candidates;
     private Task<List<Vector3>>? pending;
     public Vector3 Point { get; private set; }
-    public void Start(Vector3 destination, bool unknownHeight, float radius = NavigationGround.SearchRadius, Func<Vector3, bool>? filter = null, bool expandOnce = false)
+    public void Start(Vector3 destination, bool unknownHeight, float radius = NavigationGround.SearchRadius,
+        Func<Vector3, bool>? filter = null, bool expandOnce = false, bool randomSearch = false)
     {
         Reset();
-        candidates = NavigationGround.Candidates(mesh, destination, unknownHeight, Math.Max(0, radius), expandOnce)
-            .Where(p => filter?.Invoke(p) != false).GetEnumerator();
+        var points = randomSearch ? NavigationGround.RandomCandidates(mesh, destination, unknownHeight)
+            : NavigationGround.Candidates(mesh, destination, unknownHeight, Math.Max(0, radius), expandOnce);
+        candidates = points.Where(p => filter?.Invoke(p) != false).GetEnumerator();
     }
     public Task<List<Vector3>>? Next(Vector3 origin, CancellationToken token)
     {

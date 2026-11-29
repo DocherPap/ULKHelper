@@ -7,6 +7,8 @@ namespace ULKHelper.Windows;
 
 internal static class CommonControls
 {
+    public static float ActionButtonHeight => ImGui.GetFrameHeight() * 1.25f;
+
     public static void DrawPartyOptions(IAutomationHelpers helpers)
     {
         var invite = helpers.AutoInvite;

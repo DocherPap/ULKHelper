@@ -364,7 +364,7 @@ internal sealed partial class AutomationHelpers : IAutomationHelpers, IDisposabl
                 navigation.Stop("角色或地图变化，导航已停止。");
                 follow.Stop("角色或地图变化，已停止跟随。"); arrivalGame.Reset(); usingFollow = false;
                 trigger.Stop("切区或角色变化，触发已停止。"); triggerReader.Reset();
-                roster.Reset(); invited.Clear(); lastAccepted = default;
+                roster.Reset(); invited.Clear(); currentPartyInvite = default;
                 kills.Reset(); nextKills = default;
                 mounts.Reset(); nextMounts = default;
                 while (commands.TryDequeue(out var ignored)) { }

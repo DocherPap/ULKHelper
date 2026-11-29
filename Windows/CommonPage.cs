@@ -15,7 +15,7 @@ internal sealed class CommonPage(IAutomationHelpers helpers, IFateMapProvider ma
         ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(.19f, .05f, .07f, 1));
         try
         {
-            if (ImGui.Button("紧急停止", new Vector2(-1, ImGui.GetFrameHeight() * (compact ? 1.15f : 1.4f))))
+            if (ImGui.Button("紧急停止", new Vector2(-1, ImGui.GetFrameHeight() * (compact ? 1.35f : 1.5f))))
                 helpers.RunCommon(CommonAction.Emergency);
         }
         finally { ImGui.PopStyleColor(4); }
@@ -33,11 +33,14 @@ internal sealed class CommonPage(IAutomationHelpers helpers, IFateMapProvider ma
         drawWindowSettings?.Invoke();
         CommonControls.DrawMount(helpers, compact);
 
-        var actionHeight = ImGui.GetFrameHeight() * 1.12f;
+        var actionHeight = CommonControls.ActionButtonHeight;
         Section("进岛");
         if (ImGui.BeginTable("##CommonEntry", 2, ImGuiTableFlags.SizingStretchSame))
         {
             Button(compact ? "前往入口" : "自动前往入口", CommonAction.Entrance);
+            ImGui.BeginDisabled(maps.Snapshot.EntryStartedAt == null);
+            Button("退出当前岛屿", CommonAction.LeaveIsland);
+            ImGui.EndDisabled();
             ImGui.EndTable();
         }
         if (ImGui.BeginTable("##CommonIslands", 4, ImGuiTableFlags.SizingStretchSame))
@@ -65,9 +68,6 @@ internal sealed class CommonPage(IAutomationHelpers helpers, IFateMapProvider ma
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("购买99个恢复药（29700金币）");
             Button(compact ? "寻路坐标" : "自动寻路坐标", CommonAction.Coordinate);
             CommonControls.DrawShoutButtons(helpers, maps, actionHeight);
-            ImGui.BeginDisabled(maps.Snapshot.EntryStartedAt == null);
-            Button("退出当前岛屿", CommonAction.LeaveIsland);
-            ImGui.EndDisabled();
             ImGui.EndTable();
         }
         CommonControls.DrawPartyOptions(helpers);

@@ -39,6 +39,7 @@ internal sealed class IslandTravelHelper(INavigationMesh mesh, IIslandCrystalAct
     private float? verifiedFinalEndpointTolerance;
     private float finalNearbyGroundRadius;
     private float? finalGroundSearchRadius;
+    private bool finalRandomGroundSearch;
     private Func<Vector3, bool>? finalGroundFilter;
     private readonly TravelMountHelper travelMount = new(mount);
     public bool Active { get; private set; }
@@ -68,7 +69,8 @@ internal sealed class IslandTravelHelper(INavigationMesh mesh, IIslandCrystalAct
     public void Start(MapDestination destination, WorldContext world, Vector3 player, IReadOnlyList<FateEntry> fates, DateTimeOffset now,
         bool summonMount = false, bool useCrystals = true, bool waitWithoutFate = true, float arrivalRadius = 3,
         bool unknownHeight = true, float nearbyGroundRadius = 25, bool preferCrystals = false, Func<Vector3, bool>? groundFilter = null,
-        float? verifiedEndpointTolerance = null, bool bypassCrystalsInCombat = false, float? groundSearchRadius = null)
+        float? verifiedEndpointTolerance = null, bool bypassCrystalsInCombat = false, float? groundSearchRadius = null,
+        bool randomGroundSearch = false)
     {
         if (Active) { Status = "请先停止当前导航。"; return; }
         Stop(); CrystalDecision = null; goal = destination; context = world; origin = player; started = now;
@@ -81,6 +83,7 @@ internal sealed class IslandTravelHelper(INavigationMesh mesh, IIslandCrystalAct
         finalUnknownHeight = unknownHeight;
         finalNearbyGroundRadius = nearbyGroundRadius;
         finalGroundSearchRadius = groundSearchRadius;
+        finalRandomGroundSearch = randomGroundSearch;
         finalGroundFilter = groundFilter;
         verifiedFinalEndpointTolerance = verifiedEndpointTolerance;
         this.preferCrystals = preferCrystals;
@@ -288,7 +291,8 @@ internal sealed class IslandTravelHelper(INavigationMesh mesh, IIslandCrystalAct
                     try
                     {
                         if (!planner.Tick(now)) return;
-                        if (planner.DestinationHasNoGround) { Stop("目的地附近没有符合条件的可站立地面。"); return; }
+                        if (planner.DestinationHasNoGround && !finalRandomGroundSearch)
+                        { Stop("目的地附近没有符合条件的可站立地面。"); return; }
                         measuredRoutes = planner.Routes;
                         measuredDecision = planner.Decision;
                     }
@@ -455,7 +459,7 @@ internal sealed class IslandTravelHelper(INavigationMesh mesh, IIslandCrystalAct
         phase = Phase.Final;
         walk.Start(goal!, context, player, fates, now, waitWithoutFate, finalArrivalRadius, finalUnknownHeight,
             nearbyGroundRadius: finalNearbyGroundRadius, groundFilter: finalGroundFilter, verifiedEndpointTolerance: verifiedFinalEndpointTolerance,
-            expandGroundSearch: true, groundSearchRadius: finalGroundSearchRadius);
+            expandGroundSearch: true, groundSearchRadius: finalGroundSearchRadius, randomGroundSearch: finalRandomGroundSearch);
         if (!walk.Active) Stop(walk.Status); else Status = walk.Status;
     }
     public void Stop(string reason = "已停止导航。")

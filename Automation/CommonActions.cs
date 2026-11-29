@@ -24,7 +24,8 @@ internal sealed partial class AutomationHelpers
     private bool commonUsesNavigation, commonUsesFollow;
     private DateTimeOffset nextInvite, nextAccept, nextShout;
     private readonly Dictionary<PlayerIdentity, DateTimeOffset> invited = new();
-    private (uint Time, string Name) lastAccepted;
+    private (uint Time, ushort World, string Name) currentPartyInvite;
+    private int remainingPartyAcceptAttempts;
 
     public bool AutoInvite => autoInvite;
     public bool AutoAccept => autoAccept;
@@ -291,10 +292,25 @@ internal sealed partial class AutomationHelpers
         if ((!autoAccept && !RemotePartyActive) || !IsEureka(client.TerritoryType) || !SafeState() || now < nextAccept) return;
         nextAccept = now.AddSeconds(1);
         var proxy = InfoProxyPartyInvite.Instance();
-        if (proxy == null || proxy->InviteTime == 0) return;
-        var invite = (proxy->InviteTime, proxy->InviterName.ToString());
-        if (invite == lastAccepted || string.IsNullOrWhiteSpace(invite.Item2)) return;
-        lastAccepted = invite;
-        SendGameCommand("/join");
+        if (proxy == null) return;
+        if (proxy->InviteTime == 0)
+        {
+            currentPartyInvite = default;
+            return;
+        }
+        var name = proxy->InviterName.ToString();
+        if (string.IsNullOrWhiteSpace(name)) return;
+        var invite = (proxy->InviteTime, proxy->InviterWorldId, name);
+        if (invite != currentPartyInvite)
+        {
+            currentPartyInvite = invite;
+            remainingPartyAcceptAttempts = 3;
+        }
+        if (remainingPartyAcceptAttempts == 0) return;
+        remainingPartyAcceptAttempts--;
+        if (proxy->RespondToInvitation(name, accept: true))
+            remainingPartyAcceptAttempts = 0;
+        else if (remainingPartyAcceptAttempts == 0)
+            log.Warning("本次组队邀请的原生接受请求未被客户端受理。");
     }
 }

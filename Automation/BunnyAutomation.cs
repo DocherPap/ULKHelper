@@ -21,6 +21,7 @@ internal sealed partial class AutomationHelpers
     // Local CN BNpcName rows for Happy Bunny.
     private const uint HappyBunny = 7248, HappyBunnyVariant = 11309;
     private ulong bunnyPullTarget;
+    private readonly BunnyFateEnmity bunnyFightEnmity = new();
     private Vector3? bunnyCombatDestination, bunnyFightPosition;
     private Queue<Vector3>? bunnyFightCandidates;
     private Func<Vector3, bool>? bunnyFightGround;
@@ -307,6 +308,7 @@ internal sealed partial class AutomationHelpers
                 bunnySyncAttempts = 0;
                 nextBunnySync = default;
                 bunnyPullTarget = 0;
+                bunnyFightEnmity.Reset();
                 nextBunnyMove = default;
                 bunnyCombatDestination = bunnyFightPosition = null;
                 bunnyFightCandidates = null;
@@ -314,13 +316,11 @@ internal sealed partial class AutomationHelpers
                 SetBunnyPhase(BunnyPhase.Fight, now, "已到达幸福兔 FATE，正在确认同步。");
                 return;
             }
-            if (player.IsCasting) return;
             var manager = FateManager.Instance();
             if (manager == null || manager->GetCurrentFateId() != bunnyFate.Id)
             {
-                bunnyTravel.Stop();
-                bunnyCombatDestination = null;
-                if (bunnyPullTarget != 0) combat.ReleasePullAttack();
+                StopBunnyPull();
+                bunnyFightEnmity.Ready(null, now);
                 PauseBunnyCombat();
                 BunnyAutomationStatus = "等待进入本场幸福兔 FATE 的有效范围。";
                 return;
@@ -331,6 +331,7 @@ internal sealed partial class AutomationHelpers
             if (mounted || needsSync && manager->SyncedFateId != bunnyFate.Id)
             {
                 if (!PauseBunnyCombat()) return;
+                if (player.IsCasting) return;
                 if (now < nextBunnySync) return;
                 if (bunnySyncAttempts++ >= 6) { StopBunnyAutomation("未能下坐骑或完成 FATE 等级同步。"); return; }
                 nextBunnySync = now.AddSeconds(2);
@@ -338,7 +339,7 @@ internal sealed partial class AutomationHelpers
                 else combat.Sync(bunnyFate.Id);
                 return;
             }
-            TickBunnyFight(world, player.Position, activeFate.Position, activeFate.Radius, now);
+            TickBunnyFight(world, player.Position, player.IsCasting, activeFate.Position, activeFate.Radius, now);
             return;
         }
 
@@ -532,26 +533,46 @@ internal sealed partial class AutomationHelpers
         BunnyAutomationStatus = "已交互宝箱，正在确认开箱结果。";
     }
 
-    private unsafe void TickBunnyFight(WorldContext world, Vector3 player, Vector3 fateCentre, float fateRadius, DateTimeOffset now)
+    private unsafe void TickBunnyFight(WorldContext world, Vector3 player, bool casting, Vector3 fateCentre, float fateRadius, DateTimeOffset now)
     {
+        var npcs = objects.OfType<IBattleNpc>().Where(n => n.Address != 0).ToArray();
+        var enemies = new List<IBattleNpc>();
+        foreach (var npc in npcs)
+        {
+            if (((Character*)npc.Address)->FateId != bunnyFate.Id) continue;
+            if (npc.IsDead || npc.MaxHp > 0 && npc.CurrentHp == 0)
+            {
+                bunnyFightEnmity.Defeated(npc.GameObjectId);
+                continue;
+            }
+            if (npc.NameId is HappyBunny or HappyBunnyVariant
+                || ActionManager.ClassifyTarget((Character*)npc.Address) != ActionManager.TargetCategory.Enemy) continue;
+            bunnyFightEnmity.Observe(npc.GameObjectId, npc.EntityId);
+            if (npc.CurrentHp > 0 && npc.IsTargetable && NavigationRules.Finite(npc.Position)) enemies.Add(npc);
+        }
+
         var enmity = TriggerGameReader.ReadEnmity();
+        var ready = bunnyFightEnmity.Ready(enmity, now);
+        if (!ready && bunnyFightCandidates != null)
+        {
+            bunnyTravel.Stop();
+            bunnyFightPosition = null;
+            bunnyFightCandidates = null;
+            bunnyFightGround = null;
+            if (!PauseBunnyCombat()) return;
+        }
         if (enmity == null)
         {
+            StopBunnyPull();
             BunnyAutomationStatus = "等待读取仇恨列表。";
             return;
         }
 
-        var npcs = objects.OfType<IBattleNpc>().Where(n => n.Address != 0 && !n.IsDead
-            && NavigationRules.Finite(n.Position)).ToArray();
-        var enemies = npcs.Where(n => n.IsTargetable && n.CurrentHp > 0
-            && ((Character*)n.Address)->FateId == bunnyFate.Id
-            && ActionManager.ClassifyTarget((Character*)n.Address) == ActionManager.TargetCategory.Enemy).ToArray();
-        if (enemies.Length == 0)
+        if (enemies.Count == 0)
         {
-            bunnyTravel.Stop();
-            bunnyCombatDestination = null;
-            combat.ReleasePullAttack();
-            PauseBunnyCombat();
+            StopBunnyPull();
+            if (!PauseBunnyCombat()) return;
+            BunnyAutomationStatus = "等待本场幸福兔 FATE 小怪可选中。";
             return;
         }
 
@@ -569,14 +590,14 @@ internal sealed partial class AutomationHelpers
         {
             if (bunnyPullTarget != pull.GameObjectId)
             {
-                bunnyTravel.Stop();
-                bunnyCombatDestination = null;
+                StopBunnyPull();
+                if (casting) return;
                 bunnyPullTarget = pull.GameObjectId;
             }
+            if (casting) return;
             if (!combat.PrepareTarget(pull.GameObjectId, false))
             { StopBunnyAutomation("无法选中未建立仇恨的幸福兔 FATE 小怪。"); return; }
-            if (!EnsureBunnyRotation()) return;
-            BunnyAutomationStatus = $"正在拉怪，已建立仇恨 {enemies.Length - unclaimed.Length}/{enemies.Length}。";
+            BunnyAutomationStatus = $"正在拉怪，已建立仇恨 {bunnyFightEnmity.ConfirmedCount}/{bunnyFightEnmity.LivingCount}。";
             var range = pull.HitboxRadius + 2.5f;
             if (NavigationRules.Distance(player, pull.Position) <= range)
             {
@@ -597,16 +618,18 @@ internal sealed partial class AutomationHelpers
         }
 
         if (bunnyPullTarget != 0)
+            StopBunnyPull();
+        if (!ready)
         {
-            bunnyTravel.Stop();
-            bunnyCombatDestination = null;
-            bunnyPullTarget = 0;
-            combat.ReleasePullAttack();
+            BunnyAutomationStatus = $"等待确认本场小怪仇恨 {bunnyFightEnmity.ConfirmedCount}/{bunnyFightEnmity.LivingCount}。";
+            return;
         }
+        if (casting) return;
 
         if (bunnyFightCandidates == null)
         {
             var rabbits = npcs.Where(n => n.NameId is HappyBunny or HappyBunnyVariant
+                && !n.IsDead && NavigationRules.Finite(n.Position)
                 && ((Character*)n.Address)->FateId is var id && (id == 0 || id == bunnyFate.Id)
                 && NavigationRules.Distance(n.Position, fateCentre) <= fateRadius).ToArray();
             if (rabbits.Length == 0) { BunnyAutomationStatus = "已拉怪，等待加载本场幸福兔坐标。"; return; }
@@ -652,6 +675,14 @@ internal sealed partial class AutomationHelpers
         var target = enemies.MinBy(n => Vector3.DistanceSquared(player, n.Position))!;
         if (!combat.Target(target.GameObjectId)) return;
         if (EnsureBunnyRotation()) BunnyAutomationStatus = "在幸福兔中心外 25 米击杀已拉到的 FATE 小怪。";
+    }
+
+    private void StopBunnyPull()
+    {
+        bunnyTravel.Stop();
+        bunnyCombatDestination = null;
+        bunnyPullTarget = 0;
+        combat.ReleasePullAttack();
     }
 
     private bool EnsureBunnyRotation()
@@ -740,7 +771,8 @@ internal sealed partial class AutomationHelpers
             waitWithoutFate: false, unknownHeight: unknownHeight, preferCrystals: true,
             arrivalRadius: arrivalRadius, nearbyGroundRadius: NavigationRules.BunnyNearbyGroundRadius,
             groundFilter: float.IsFinite(movementLimit) ? p => NavigationRules.Distance(player, p) <= movementLimit + .1f : null,
-            verifiedEndpointTolerance: float.IsFinite(movementLimit) ? .5f : null, bypassCrystalsInCombat: true);
+            verifiedEndpointTolerance: float.IsFinite(movementLimit) ? .5f : null,
+            bypassCrystalsInCombat: true, randomGroundSearch: true);
         BunnyAutomationStatus = bunnyTravel.Active ? "正在前往宝箱线索。" : bunnyTravel.Status;
     }
 }

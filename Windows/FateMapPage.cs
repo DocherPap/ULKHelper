@@ -398,6 +398,11 @@ internal sealed class FateMapPage(IFateMapProvider provider, IMapTextures textur
             if (ImGui.CollapsingHeader("跟随伐木", ImGuiTreeNodeFlags.DefaultOpen)) automation.DrawFollow(navigation.Snapshot);
             DrawAutomationDivider();
             if (ImGui.CollapsingHeader("自动触发", ImGuiTreeNodeFlags.DefaultOpen)) DrawTriggerPlanner(island, snapshot);
+            if (bunnies != null)
+            {
+                DrawAutomationDivider();
+                if (ImGui.CollapsingHeader("幸福兔挖宝")) bunnies.DrawSummary(island, navigation);
+            }
             DrawAutomationDivider();
             if (ImGui.CollapsingHeader("FATE 列表与详情"))
             {
@@ -407,8 +412,6 @@ internal sealed class FateMapPage(IFateMapProvider provider, IMapTextures textur
             }
             DrawAutomationDivider();
             automation.DrawDiscordSettings();
-            DrawAutomationDivider();
-            if (bunnies != null && ImGui.CollapsingHeader("幸福兔挖宝")) bunnies.DrawSummary(island, navigation);
             DrawAutomationDivider();
             automation.DrawHistory(navigation.Snapshot);
         }
@@ -474,15 +477,11 @@ internal sealed class FateMapPage(IFateMapProvider provider, IMapTextures textur
                 DrawSelectedFate(island, snapshot);
                 if (navigation != null) { DrawAutomationDivider(); DrawTriggerPlanner(island, snapshot); }
                 if (automation != null && navigation != null) { DrawAutomationDivider(); automation.DrawFollow(navigation.Snapshot); }
-                if (automation == null && bunnies != null) { DrawAutomationDivider(); bunnies.DrawSummary(island, navigation); }
+                if (bunnies != null) { DrawAutomationDivider(); bunnies.DrawSummary(island, navigation); }
                 DrawAutomationDivider();
                 if (ImGui.CollapsingHeader("FATE 列表")) DrawList(points, now);
                 DrawTriggerQueue(island, snapshot, navigation?.Snapshot.KillCounts);
-                if (automation != null)
-                {
-                    DrawAutomationDivider(); automation.DrawDiscordSettings();
-                    if (bunnies != null) { DrawAutomationDivider(); bunnies.DrawSummary(island, navigation); }
-                }
+                if (automation != null) { DrawAutomationDivider(); automation.DrawDiscordSettings(); }
                 if (automation != null && navigation != null)
                 {
                     DrawAutomationDivider();

@@ -25,21 +25,6 @@ internal static class CliffCollisionAdapter
         }
         return true;
     }
-    public static bool? ClearStep(Vector3 player, Vector3 target)
-    {
-        if (!Ready()) return null;
-        if (!IsGrounded(player)) return false;
-        var edge = target with { Y = player.Y };
-        var heading = edge - player;
-        if (heading.LengthSquared() < .0025f) return false;
-        var lateral = Vector3.Normalize(new Vector3(-heading.Z, 0, heading.X)) * .35f;
-        // The first metre may still be on the platform. Only check clearance along this step.
-        foreach (var height in new[] { 1f, 1.8f })
-        foreach (var offset in new[] { Vector3.Zero, lateral, -lateral })
-            if (!ClearSegment(player + Vector3.UnitY * height + offset, edge + Vector3.UnitY * height + offset)) return false;
-        return true;
-    }
-
     public static bool IsGrounded(Vector3 player) => Ready()
         && BGCollisionModule.RaycastMaterialFilter(player + Vector3.UnitY, -Vector3.UnitY, out var floor, 1.45f)
         && Math.Abs(floor.Point.Y - player.Y) <= .45f && floor.Normal.Y >= .6f;

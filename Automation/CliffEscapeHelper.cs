@@ -5,7 +5,8 @@ namespace ULKHelper.Automation;
 internal sealed class CliffEscapeHelper(INavigationMesh mesh, IArrivalActions mount, ICrystalCombat? combat,
     IReadOnlyList<CliffRegion>? regions = null, PagosWalkMode? walkMode = null) : IDisposable
 {
-    private enum Phase { CheckExit, ApproachPath, LandingPath, Mount, Approach, Edge, Drop, Landed }
+    private const float DirectedDropDepth = 2.5f;
+    private enum Phase { CheckExit, ApproachPath, LandingPath, Mount, Approach, Edge, Drop, Falling, Landed }
     private Phase phase;
     private CliffDrop[] candidates = [];
     private CliffDrop drop = null!;
@@ -20,7 +21,7 @@ internal sealed class CliffEscapeHelper(INavigationMesh mesh, IArrivalActions mo
     private bool fighting, requireMount, entry;
     private CliffStep? step;
     private Vector3 stablePosition, edgeHold, stepOrigin;
-    private DateTimeOffset stepAt;
+    private DateTimeOffset stepAt, nextGroundCheck;
     private bool directed => step != null;
     private Vector3 Approach => step?.Approach ?? drop.Approach;
     public bool Active { get; private set; }
@@ -143,7 +144,7 @@ internal sealed class CliffEscapeHelper(INavigationMesh mesh, IArrivalActions mo
                     return;
                 }
                 StopOwnMovement(); phase = Phase.Edge; phaseAt = now; calmAt = null;
-                Status = "已到崖边，检查战斗和前进空间。";
+                Status = directed ? "已到崖边，确认脱战后沿登记朝向前进。" : "已到崖边，检查战斗和前进空间。";
             }
             if (phase is Phase.Edge or Phase.Landed)
             {
@@ -190,7 +191,7 @@ internal sealed class CliffEscapeHelper(INavigationMesh mesh, IArrivalActions mo
                 {
                     if (entry && walkMode?.Set(this, true) != true)
                     { Stop("未能确认走路模式，未跳崖。"); return; }
-                    if (!IssueStep(configured, player, now)) return;
+                    IssueStep(configured, player, now);
                 }
                 else
                 {
@@ -198,40 +199,58 @@ internal sealed class CliffEscapeHelper(INavigationMesh mesh, IArrivalActions mo
                     issued = [drop.Landing]; mesh.Move(issued.ToList());
                 }
                 phase = Phase.Drop; phaseAt = now; landedAt = null;
-                Status = "脱战与现场碰撞检查通过，执行下跳。"; return;
+                Status = directed ? "已确认脱战，沿登记朝向前进一米。" : "脱战与现场碰撞检查通过，执行下跳。"; return;
             }
-            if (phase == Phase.Drop)
+            if (phase is Phase.Drop or Phase.Falling)
             {
+                var depth = Approach.Y - player.Y;
+                var dropDepth = directed ? DirectedDropDepth : 1f;
                 // Combat before leaving the ledge must never carry the player into the drop.
-                if (inCombat && player.Y >= Approach.Y - 1)
+                if (phase == Phase.Drop && inCombat && depth <= dropDepth)
                 { StopOwnMovement(); edgeHold = player; phase = Phase.Edge; calmAt = null; return; }
                 if (now - phaseAt > TimeSpan.FromSeconds(30)) { Stop("未能确认下层落地，已停止。"); return; }
                 if (step is { } configured)
                 {
                     if (entry && walkMode?.Set(this, true) != true)
                     { Stop("入台走路状态不可用，已停止。"); return; }
-                    if (player.Y < Approach.Y - 1) StopOwnMovement();
-                    if (player.Y >= Approach.Y - 2.5f)
+
+                    if (phase == Phase.Drop)
                     {
-                        var progress = Vector3.Dot(player - stepOrigin, configured.Direction);
-                        if (now - stepAt > TimeSpan.FromSeconds(3) && progress < .5f)
-                        { Stop("沿指定朝向前进受阻，已停止。"); return; }
-                        if (!casting && !inCombat && !mesh.Busy && mesh.Route.Count == 0
-                            && progress >= .5f && now - stepAt >= TimeSpan.FromMilliseconds(250)
-                            && mesh.IsCliffGrounded(player)) IssueStep(configured, player, now);
-                        return;
+                        if (depth <= DirectedDropDepth)
+                        {
+                            var progress = Vector3.Dot(player - stepOrigin, configured.Direction);
+                            if (now - stepAt > TimeSpan.FromSeconds(3) && progress < .5f)
+                            { Stop("沿指定朝向前进受阻，已停止。"); return; }
+                            if (!casting && !inCombat && !mesh.Busy && mesh.Route.Count == 0
+                                && progress >= .5f && now - stepAt >= TimeSpan.FromMilliseconds(250))
+                                IssueStep(configured, player, now);
+                            return;
+                        }
+                        StopOwnMovement();
+                        landedAt = null;
+                        nextGroundCheck = default;
+                        phase = Phase.Falling;
+                        Status = "已离开崖沿，等待在下层落稳。";
                     }
+
+                    if (depth > DirectedDropDepth && PositionStable(player, now, 700) && now >= nextGroundCheck)
+                    {
+                        nextGroundCheck = now.AddMilliseconds(250);
+                        if (mesh.IsCliffGrounded(player) || mesh.Ground(player, unknownHeight: false) is { } point
+                            && NavigationRules.Finite(point) && Math.Abs(point.Y - player.Y) <= .75f
+                            && NavigationRules.Distance(point, player) <= .75f)
+                        {
+                            phase = Phase.Landed;
+                            calmAt = null;
+                            Status = "已在下层落稳，准备接回导航。";
+                        }
+                    }
+                    return;
                 }
-                var grounded = directed
-                    ? player.Y < Approach.Y - 2.5f && mesh.IsCliffGrounded(player)
-                    : Vector3.Distance(player, drop.Landing) <= 2 && Math.Abs(player.Y - drop.Landing.Y) <= 1;
-                if (grounded)
+
+                if (Vector3.Distance(player, drop.Landing) <= 2 && Math.Abs(player.Y - drop.Landing.Y) <= 1)
                 {
-                    if (landedAt == null || directed && Vector3.DistanceSquared(player, stablePosition) > .25f * .25f)
-                    {
-                        stablePosition = player;
-                        landedAt = now;
-                    }
+                    landedAt ??= now;
                     if (now - landedAt >= TimeSpan.FromMilliseconds(700))
                     { StopOwnMovement(); phase = Phase.Landed; calmAt = null; }
                 }
@@ -240,16 +259,25 @@ internal sealed class CliffEscapeHelper(INavigationMesh mesh, IArrivalActions mo
         }
         catch (Exception ex) { Stop("平台行程失败：" + ex.GetBaseException().Message); }
     }
-    private bool IssueStep(CliffStep configured, Vector3 player, DateTimeOffset now)
+    private bool PositionStable(Vector3 player, DateTimeOffset now, int milliseconds)
+    {
+        if (landedAt == null || Math.Abs(player.Y - stablePosition.Y) > .1f
+            || NavigationRules.Distance(player, stablePosition) > .25f)
+        {
+            stablePosition = player;
+            landedAt = now;
+        }
+        return now - landedAt >= TimeSpan.FromMilliseconds(milliseconds);
+    }
+
+    private void IssueStep(CliffStep configured, Vector3 player, DateTimeOffset now)
     {
         var target = player + configured.Direction;
-        if (mesh.ClearCliffStep(player, target) != true)
-        { Stop("未能确认前方一米可通过，已停止下跳。"); return false; }
         stepOrigin = player;
         stepAt = now;
+        landedAt = null;
         issued = [target];
         mesh.Move(issued.ToList());
-        return true;
     }
     private void Finish(string message) { Stop(message); Succeeded = true; }
     private void StopOwnMovement()

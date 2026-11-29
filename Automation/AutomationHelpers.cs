@@ -52,7 +52,8 @@ internal sealed partial class AutomationHelpers : IAutomationHelpers, IDisposabl
     private readonly IDataManager data;
     private DateTimeOffset nextFollow, nextMounts, nextCleanup, nextKills;
     private bool usingFollow;
-    private IReadOnlyList<PlayerEntry> players = [];
+    private IReadOnlyList<PlayerEntry> players = [], loadedPlayers = [];
+    public IFateMapProvider? ElementalMaps { private get; set; }
     private WorldContext previous;
     private DateTimeOffset nextPlayers;
     private volatile AutomationSnapshot snapshot = new([], null, false, "请选择车头。", null, [], false, "尚未开始导航。");
@@ -77,14 +78,13 @@ internal sealed partial class AutomationHelpers : IAutomationHelpers, IDisposabl
         bunnySearchMount = new(mounts);
         arrivalGame = new(objects, party, fates, mounts);
         combat = new(plugin, commandManager, objects, targets);
-        navigation = new(mesh, new IslandCrystalGameAdapter(objects, gui, data), arrivalGame, combat);
-        surveyTravel = new(mesh, new IslandCrystalGameAdapter(objects, gui, data), arrivalGame, combat);
-        bunnyTravel = new(mesh, new IslandCrystalGameAdapter(objects, gui, data), arrivalGame, combat);
+        navigation = new(mesh, new IslandCrystalGameAdapter(objects, gui, data), arrivalGame, combat, pagosWalkMode);
+        bunnyTravel = new(mesh, new IslandCrystalGameAdapter(objects, gui, data), arrivalGame, combat, pagosWalkMode);
         settings?.RemoveKeysWithPrefix("common.quickElementalSurvey");
         follow = new(navigation, mesh, mounts, combat);
         kills = new(objects, fates, data);
         trigger = new(mesh, mounts, combat, new IslandCrystalGameAdapter(objects, gui, data),
-            new TriggerMobility(objects, data, mesh).TryUse, new TriggerMagia(scanner, data, targets).TryAttack);
+            new TriggerMobility(objects, data, mesh).TryUse, new TriggerMagia(scanner, data, targets).TryAttack, pagosWalkMode);
         triggerReader = new(objects, data);
         discordBridgeDirectory = plugin.AssemblyLocation.DirectoryName ?? "";
         discordCredentialsPath = Path.Combine(plugin.GetPluginConfigDirectory(), "discord-credentials.dat");
@@ -117,7 +117,7 @@ internal sealed partial class AutomationHelpers : IAutomationHelpers, IDisposabl
                     valid.Select(p => set.Names?.ElementAtOrDefault(p.index) ?? "").ToArray());
             }
         }
-        rosterSource = new(interop, data, objects);
+        rosterSource = new(interop, data);
         roster = new(rosterSource);
         framework.Update += Update;
         chat.ChatMessage += OnChat;
@@ -198,7 +198,7 @@ internal sealed partial class AutomationHelpers : IAutomationHelpers, IDisposabl
         commands.Enqueue(() =>
         {
             if (trigger.Active) return;
-            if (RemoteActive || BunnyAutomationActive || SurveyActive || commonJourney.Active || follow.Active || navigation.Active || combat.CleanupPending) { trigger.Stop("请先停止当前任务，等待控制恢复。"); return; }
+            if (RemoteActive || BunnyAutomationActive || commonJourney.Active || follow.Active || navigation.Active || combat.CleanupPending) { trigger.Stop("请先停止当前任务，等待控制恢复。"); return; }
             if (copy.Any(p => !triggerReader.Rules.Any(r => r.FateId == p.FateId && r.Territory == client.TerritoryType))) { trigger.Stop("所选FATE没有已核实的本岛击杀规则。"); return; }
             var verified = copy.Select(p => p with { Level = data.GetExcelSheet<Lumina.Excel.Sheets.Fate>()!.GetRow(p.FateId).ClassJobLevel,
                 Route = triggerRoutes.GetValueOrDefault(p.FateId)?.Current.ToArray() ?? [],
@@ -227,13 +227,6 @@ internal sealed partial class AutomationHelpers : IAutomationHelpers, IDisposabl
         if (trigger.Active) return;
         if (!RemoteActive) follow.Stop("车头已更换。");
         listener.Select(identity);
-        if (objects.LocalPlayer == null) return;
-        try
-        {
-            listener.RestoreCoordinate(LeaderChatHistory.ReadLatest(identity, content => ParseLeaderCoordinate(content, client.TerritoryType, client.MapId)),
-                client.TerritoryType, client.MapId, MarkLeaderDestination);
-        }
-        catch (Exception ex) { log.Warning(ex, "回查最近10条车头聊天记录失败"); }
     }
     public void ClearLeader() => commands.Enqueue(() =>
     {
@@ -253,7 +246,7 @@ internal sealed partial class AutomationHelpers : IAutomationHelpers, IDisposabl
     public void GoToEntrance() => commands.Enqueue(StartCampNavigation);
     private void StartCampNavigation()
     {
-        if (RemoteActive || BunnyAutomationActive || SurveyActive || commonJourney.Active || trigger.Active) return;
+        if (RemoteActive || BunnyAutomationActive || commonJourney.Active || trigger.Active) return;
         follow.Stop(); navigation.Stop(); arrivalGame.Reset(); usingFollow = false;
         if (!SafeState()) { navigation.Stop("当前角色状态不允许移动，请结束交互后重试。"); return; }
         pointNm = false;
@@ -262,7 +255,7 @@ internal sealed partial class AutomationHelpers : IAutomationHelpers, IDisposabl
     private void StartPointNavigation(MapDestination destination, bool useNm = true, bool useCrystals = true,
         bool waitWithoutFate = true, bool requireFate = false)
     {
-        if (RemoteActive || BunnyAutomationActive || SurveyActive || commonJourney.Active || trigger.Active) return;
+        if (RemoteActive || BunnyAutomationActive || commonJourney.Active || trigger.Active) return;
         follow.Stop(); navigation.Stop(); arrivalGame.Reset(); usingFollow = false;
         if (!SafeState()) { navigation.Stop("当前角色状态不允许移动，请结束交互后重试。"); return; }
         var live = useNm ? ReadFates(includePreparing: true, includeBunnies: true) : [];
@@ -284,23 +277,31 @@ internal sealed partial class AutomationHelpers : IAutomationHelpers, IDisposabl
     public void Follow(bool enabled) => commands.Enqueue(() =>
     {
         if (!enabled) { if (RemoteActive || trigger.Active) return; follow.Stop(); listener.SetListening(false); return; }
-        if (RemoteActive || BunnyAutomationActive || SurveyActive || commonJourney.Active || trigger.Active) return;
+        if (RemoteActive || BunnyAutomationActive || commonJourney.Active || trigger.Active) return;
         usingFollow = true;
-        if (listener.Leader == null) { follow.Stop("请先选择车头。"); return; }
+        if (listener.Leader is not { } leader) { follow.Stop("请先选择车头。"); return; }
         if (!EnsureTravelMount()) { follow.Stop("请先选择已解锁且可移动的坐骑。"); return; }
         arrivalGame.Reset();
         if (follow.Start(Context(), DateTimeOffset.UtcNow))
         {
             listener.SetListening(true, shoutOnly: true);
-            if (listener.Destination is { } destination && destination.Territory == client.TerritoryType && destination.Map == client.MapId)
-                follow.Receive(destination);
-            else listener.ClearDestination(clearHistory: false);
+            listener.ClearDestination(clearHistory: false);
+            try
+            {
+                var world = Context();
+                var fates = ReadFateLocations(ReadFates(includePreparing: true));
+                if (listener.RestoreCoordinate(LeaderChatHistory.ReadLatest(leader, content =>
+                        ResolveLeaderGoal(content, world, fates).Destination), world.Territory, world.Map, MarkLeaderDestination)
+                    && listener.Destination is { } destination)
+                    follow.Receive(destination);
+            }
+            catch (Exception ex) { log.Warning(ex, "回查最近10条车头聊天记录失败"); }
         }
     });
     public void Stop() => commands.Enqueue(() => StopTasks());
     public void Navigate() => commands.Enqueue(() =>
     {
-        if (RemoteActive || BunnyAutomationActive || SurveyActive || commonJourney.Active || trigger.Active) return;
+        if (RemoteActive || BunnyAutomationActive || commonJourney.Active || trigger.Active) return;
         usingFollow = true; follow.Stop(); arrivalGame.Reset();
         if (listener.Destination is { } goal && objects.LocalPlayer is { } player && CanMove())
         {
@@ -312,7 +313,7 @@ internal sealed partial class AutomationHelpers : IAutomationHelpers, IDisposabl
 
     private WorldContext Context() => new(client.TerritoryType, client.MapId, client.Instance, client.IsLoggedIn ? playerState.ContentId : 0);
     private bool CanMove() => SafeState() && !conditions[ConditionFlag.InCombat];
-    private bool SafeState(bool ownCrystalMenu = false) => client.IsLoggedIn && !client.IsPvP && objects.LocalPlayer is { IsDead: false }
+    private bool SafeState(bool ownCrystalMenu = false) => manualIslandExit == null && client.IsLoggedIn && !client.IsPvP && objects.LocalPlayer is { IsDead: false }
         && !conditions[ConditionFlag.BetweenAreas] && !conditions[ConditionFlag.BetweenAreas51]
         && !conditions[ConditionFlag.WatchingCutscene] && !conditions[ConditionFlag.OccupiedInCutSceneEvent]
         && (!conditions[ConditionFlag.OccupiedInQuestEvent] || ownCrystalMenu) && !conditions[ConditionFlag.OccupiedSummoningBell]
@@ -350,13 +351,13 @@ internal sealed partial class AutomationHelpers : IAutomationHelpers, IDisposabl
             var world = Context();
             var transferScreen = conditions[ConditionFlag.BetweenAreas] || conditions[ConditionFlag.BetweenAreas51] || objects.LocalPlayer == null;
             world = NavigationRules.TransferContext(world, previous, client.IsLoggedIn,
-                navigation.Transferring || surveyTravel.Transferring || trigger.Transferring || commonJourney.Transferring
+                navigation.Transferring || trigger.Transferring || commonJourney.Transferring
                 || bunnyTravel.Transferring || follow.Transferring, transferScreen);
             if (!client.IsLoggedIn && listener.Leader != null) listener.Reset();
             if (world != previous)
             {
-                wasNearPagosDragon = false;
-                nextDragonCheck = default;
+                if (!client.IsLoggedIn || world.PlayerId != 0 && world.PlayerId != previous.PlayerId)
+                    pagosWalkMode.Reset();
                 if (!client.IsLoggedIn || world.PlayerId != 0 && previous.PlayerId != 0 && world.PlayerId != previous.PlayerId)
                     listener.Reset();
                 else listener.ClearDestination();
@@ -370,19 +371,20 @@ internal sealed partial class AutomationHelpers : IAutomationHelpers, IDisposabl
                 previous = world; nextPlayers = default;
             }
             while (commands.TryDequeue(out var command)) command();
+            TickManualIslandExit(transferScreen, now);
             var journeyWasActive = commonJourney.Active;
             commonJourney.Tick(Context(), now);
             if (journeyWasActive && !commonJourney.Active) commonStatus = commonJourney.Status;
             TickRemote(world, transferScreen, now);
-            TickSurvey(world, transferScreen, now);
             TickBunnyAutomation(world, transferScreen, now);
-            TickPagosDragon(world, transferScreen, now);
+            TickPagosDragon(world, transferScreen);
             TickCommonParty(now);
             if (!trigger.Active && !follow.Active && !bunnyCombatOwned && !bunnySearchCombatOwned
                 && combat.CleanupPending && now >= nextCleanup)
             { nextCleanup = now.AddSeconds(1); combat.Disable(); }
             if (SafeState() && playerState.ContentId != 0 && now >= nextMounts)
             { mounts.EnsureTravelMount(settings?.Get("mount", 0u) ?? 0, refresh: true); if (mounts.Selected != 0) settings?.Put("mount", mounts.Selected); nextMounts = now.AddSeconds(30); }
+            var rosterUpdatedAt = roster.Snapshot.UpdatedAt;
             roster.Tick(client.TerritoryType, SafeState(), now);
             if (client.IsLoggedIn && objects.LocalPlayer != null && !transferScreen && now >= nextKills)
             {
@@ -392,10 +394,12 @@ internal sealed partial class AutomationHelpers : IAutomationHelpers, IDisposabl
             }
             if (now >= nextPlayers)
             {
-                if (!transferScreen) rosterSource.ReadChangedList(client.TerritoryType);
-                players = roster.Merge(PlayerListHelper.GetPlayers(objects), rosterSource.SocialMembers);
+                loadedPlayers = transferScreen ? [] : PlayerListHelper.GetPlayers(objects);
+                players = roster.Merge(loadedPlayers);
                 nextPlayers = now.AddSeconds(1);
             }
+            else if (roster.Snapshot.UpdatedAt != rosterUpdatedAt)
+                players = roster.Merge(loadedPlayers);
             if (now >= nextTrigger)
             {
                 nextTrigger = now.AddMilliseconds(250);
@@ -405,7 +409,7 @@ internal sealed partial class AutomationHelpers : IAutomationHelpers, IDisposabl
                 {
                     var targetFate = ReadFates(includePreparing: true).FirstOrDefault(f => f.Id == appearedFate);
                     if (targetFate == null) trigger.Stop("触发目标已经结束，已停止吃 FATE 行程。");
-                    else if (follow.Active || navigation.Active || RemoteActive || BunnyAutomationActive || SurveyActive || commonJourney.Active)
+                    else if (follow.Active || navigation.Active || RemoteActive || BunnyAutomationActive || commonJourney.Active)
                         trigger.Stop("已有其他任务，已取消自动吃 FATE。");
                     else if (StartEatingFate(world, targetFate, now))
                         trigger.Stop($"{targetFate.Name} 已刷新，已转入吃 FATE 流程。");
@@ -433,7 +437,7 @@ internal sealed partial class AutomationHelpers : IAutomationHelpers, IDisposabl
                     knownFates: ReadFateLocations(live),
                     cleanupTarget: follow.CleaningAfterFate && conditions[ConditionFlag.InCombat] && local != null && SafeState()
                         ? arrivalGame.ReadCleanupTarget(local.Position, targets.Target?.GameObjectId ?? 0) : 0,
-                    leaderPosition: players.FirstOrDefault(p => p.IsLoaded && p.Identity == listener.Leader)?.Position);
+                    leaderPosition: loadedPlayers.FirstOrDefault(p => p.IsLoaded && p.Identity == listener.Leader)?.Position);
             }
             else if (!follow.Active && navigation.Active)
             {
@@ -461,7 +465,6 @@ internal sealed partial class AutomationHelpers : IAutomationHelpers, IDisposabl
             StopRemote("游戏状态读取失败，Discord 任务已停止。");
             trigger.Stop("游戏状态读取失败，触发已停止。");
             commonJourney.Stop("游戏状态读取失败，常用功能已停止。");
-            if (SurveyActive) StopSurvey("游戏状态读取失败，元灵搜索已停止。");
             StopBunnyAutomation("游戏状态读取失败，已停止自动挖宝。");
             triggerSnapshot = triggerSnapshot with { Active = false, Status = trigger.Status };
             navigation.Stop("游戏状态读取失败，导航已停止。");
@@ -489,36 +492,36 @@ internal sealed partial class AutomationHelpers : IAutomationHelpers, IDisposabl
             if (sender == null) return; // Never guess a world from a visible name.
             var identity = new PlayerIdentity(sender.PlayerName, sender.World.RowId);
             var content = SeString.Parse(message.OriginalMessage.Data.Span);
+            var receivedWorld = previous;
             if (invite && IsPartyRequest(content.TextValue))
             {
-                var receivedWorld = previous;
                 commands.Enqueue(() => InviteFromShout(identity, receivedWorld));
             }
             if (!current.Listening) return;
             if (identity != current.Leader) return;
             var text = content.TextValue;
             var channel = message.LogKind.ToString();
+            if (current.Following && message.LogKind != XivChatType.Shout) return;
             if (current.Following && LeaderListenerHelper.IsWaitDirective(text))
             {
                 commands.Enqueue(() =>
                 {
-                    if (listener.Leader != identity || !follow.Following) return;
+                    if (receivedWorld != Context() || listener.Leader != identity || !follow.Following) return;
                     follow.WaitForLeader(); listener.ClearDestination(clearHistory: false);
                     listener.RecordActivity(DateTimeOffset.UtcNow, channel, text, "靠近车头等待刷新。战斗中先完成当前战斗。");
                 });
                 return;
             }
-            if (current.Following && message.LogKind != XivChatType.Shout) return;
             var receivedAt = DateTimeOffset.UtcNow;
-            var goal = ParseLeaderCoordinate(content, client.TerritoryType, client.MapId);
             // Chat callbacks only enqueue managed copies; all map/game operations happen in Update.
             commands.Enqueue(() =>
             {
-                if (objects.LocalPlayer is not { } player || follow.Following && channel != nameof(XivChatType.Shout)) return;
+                if (objects.LocalPlayer is not { } player || receivedWorld != Context()
+                    || !listener.Listening || listener.Leader != identity || follow.Following && channel != nameof(XivChatType.Shout)) return;
                 var before = listener.Destination;
-                listener.Receive(identity, channel, text, goal, client.TerritoryType, client.MapId,
-                    player.Position, receivedAt,
-                    MarkLeaderDestination, follow.Following);
+                var (goal, conflict) = ResolveLeaderGoal(content, receivedWorld, ReadFateLocations(ReadFates(includePreparing: true)));
+                listener.Receive(identity, channel, text, goal, receivedWorld.Territory, receivedWorld.Map,
+                    player.Position, receivedAt, MarkLeaderDestination, follow.Following, conflict);
                 if (follow.Following && listener.Destination is { } accepted && !ReferenceEquals(before, accepted)) follow.Receive(accepted);
             });
         }
@@ -527,6 +530,20 @@ internal sealed partial class AutomationHelpers : IAutomationHelpers, IDisposabl
 
     private bool MarkLeaderDestination(MapDestination destination) => gui.OpenMapWithMapLink(new MapLinkPayload(destination.Territory, destination.Map,
         (int)MathF.Round(destination.Position.X * 1000), (int)MathF.Round(destination.Position.Z * 1000)));
+
+    private DiscordCommandRules? leaderFateRules;
+
+    private (MapDestination? Destination, string? Conflict) ResolveLeaderGoal(SeString content, WorldContext world, IReadOnlyList<FateEntry> fates)
+    {
+        var coordinate = ParseLeaderCoordinate(content, world.Territory, world.Map);
+        var link = content.Payloads.OfType<MapLinkPayload>().FirstOrDefault();
+        var text = content.TextValue;
+        if (link != null) text = text.Replace($"{link.PlaceName} {link.CoordinateString}", "", StringComparison.Ordinal)
+            .Replace(link.PlaceName, "", StringComparison.Ordinal).Replace(link.CoordinateString, "", StringComparison.Ordinal);
+        text = Coordinates.Replace(text, " ");
+        leaderFateRules ??= new DiscordCommandRules([], id => data.GetExcelSheet<Lumina.Excel.Sheets.Fate>().GetRow(id).Name.ExtractText());
+        return leaderFateRules.ResolveLeader(text, coordinate, world, fates);
+    }
 
     private static MapDestination? ParseLeaderCoordinate(SeString content, uint territory, uint map)
     {
@@ -579,11 +596,11 @@ internal sealed partial class AutomationHelpers : IAutomationHelpers, IDisposabl
         chat.ChatMessage -= OnChat; framework.Update -= Update;
         trigger.Stop("插件卸载，触发已停止。");
         commonJourney.Dispose();
-        surveyTravel.Dispose();
         StopBunnyAutomation("插件已卸载。");
         bunnyTravel.Dispose();
         navigation.Dispose();
         follow.Dispose();
+        pagosWalkMode.Set(dragonWalkOwner, false);
         combat.Disable();
         rosterSource.Dispose();
         while (commands.TryDequeue(out _)) { }

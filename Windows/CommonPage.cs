@@ -33,12 +33,11 @@ internal sealed class CommonPage(IAutomationHelpers helpers, IFateMapProvider ma
         drawWindowSettings?.Invoke();
         CommonControls.DrawMount(helpers, compact);
 
+        var actionHeight = ImGui.GetFrameHeight() * 1.12f;
         Section("进岛");
         if (ImGui.BeginTable("##CommonEntry", 2, ImGuiTableFlags.SizingStretchSame))
         {
             Button(compact ? "前往入口" : "自动前往入口", CommonAction.Entrance);
-            Button("快速检查元灵", CommonAction.ElementalSurvey);
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("进岛后在任一水晶附近点击，巡查各可用水晶周围100米内的元灵，完成后返回营地。");
             ImGui.EndTable();
         }
         if (ImGui.BeginTable("##CommonIslands", 4, ImGuiTableFlags.SizingStretchSame))
@@ -55,7 +54,7 @@ internal sealed class CommonPage(IAutomationHelpers helpers, IFateMapProvider ma
         ImGui.SameLine();
         var walkNearDragon = helpers.WalkNearPagosDragon;
         if (ImGui.Checkbox("冰龙旁自动走路", ref walkNearDragon)) helpers.SetWalkNearPagosDragon(walkNearDragon);
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("距虚无冰雪龙碰撞边缘20米内自动切换走路，每100毫秒检查。");
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("在已登记冰龙位置的水平20米范围内保持走路，离圈后恢复原步态。");
 
         Section("岛内功能");
         if (ImGui.BeginTable("##CommonIslandActions", 3, ImGuiTableFlags.SizingStretchSame))
@@ -65,7 +64,10 @@ internal sealed class CommonPage(IAutomationHelpers helpers, IFateMapProvider ma
             Button(compact ? "购买恢复药" : "自动购买恢复药", CommonAction.Potion);
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("购买99个恢复药（29700金币）");
             Button(compact ? "寻路坐标" : "自动寻路坐标", CommonAction.Coordinate);
-            CommonControls.DrawShoutButtons(helpers, maps);
+            CommonControls.DrawShoutButtons(helpers, maps, actionHeight);
+            ImGui.BeginDisabled(maps.Snapshot.EntryStartedAt == null);
+            Button("退出当前岛屿", CommonAction.LeaveIsland);
+            ImGui.EndDisabled();
             ImGui.EndTable();
         }
         CommonControls.DrawPartyOptions(helpers);
@@ -78,12 +80,12 @@ internal sealed class CommonPage(IAutomationHelpers helpers, IFateMapProvider ma
             Button("自动寻宝", CommonAction.BunnyTreasure);
             ImGui.EndTable();
         }
-    }
 
-    private void Button(string label, CommonAction action)
-    {
-        ImGui.TableNextColumn();
-        if (ImGui.Button(label, new Vector2(-1, 0))) helpers.RunCommon(action);
+        void Button(string label, CommonAction action)
+        {
+            ImGui.TableNextColumn();
+            if (ImGui.Button(label, new Vector2(-1, actionHeight))) helpers.RunCommon(action);
+        }
     }
 
     private static void Section(string title)

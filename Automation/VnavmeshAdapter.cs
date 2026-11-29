@@ -7,6 +7,8 @@ internal sealed class VnavmeshAdapter(IDalamudPluginInterface plugin) : INavigat
 {
     public bool SupportsRouteEstimates => true;
     public bool? ClearCliffDrop(CliffDrop drop) => CliffCollisionAdapter.Clear(drop);
+    public bool? ClearCliffStep(Vector3 player, Vector3 target) => CliffCollisionAdapter.ClearStep(player, target);
+    public bool IsCliffGrounded(Vector3 player) => CliffCollisionAdapter.IsGrounded(player);
     public bool Ready => plugin.GetIpcSubscriber<bool>("vnavmesh.Nav.IsReady").InvokeFunc();
     public bool Busy => plugin.GetIpcSubscriber<bool>("vnavmesh.Nav.PathfindInProgress").InvokeFunc()
         || plugin.GetIpcSubscriber<bool>("vnavmesh.SimpleMove.PathfindInProgress").InvokeFunc();

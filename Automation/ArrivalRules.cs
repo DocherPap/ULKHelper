@@ -17,8 +17,6 @@ internal sealed record PullDecision(bool Started, int Players, int Attackers, in
 internal static class ArrivalRules
 {
     public static float HitboxRadius(float radius) => float.IsFinite(radius) ? Math.Max(0, radius) : 0;
-    public static float HitboxEdgeDistance3D(Vector3 player, Vector3 centre, float radius) =>
-        Math.Max(0, Vector3.Distance(player, centre) - HitboxRadius(radius));
     // ClassJob.Role from the local game sheet: tank/melee=1/2, ranged/healer=3/4.
     // Distances are measured from the boss hitbox edge.
     public static (float Min, float Max, float Target)? CombatDistance(byte? role, float hitboxRadius)

@@ -16,6 +16,7 @@ internal static class FateTiming
             if (now - record.LastSeen >= TimeSpan.FromSeconds(5)) return new("活动数据已过期", null, UnknownColor);
             return new(record.Activity == FateActivity.Preparing ? "筹备中" : $"进行中 {record.Progress}%", record.Ends, ActiveColor);
         }
+        if (record != null && !FateHistoryCache.IsRecent(record.Appeared, now)) record = null;
         var ready = record?.Appeared.AddMinutes(fate.Seed.CooldownMinutes);
         if (ready > now) return new("刷新剩余", ready, CoolingColor);
         if (fate.Seed.Bunny) return record == null ? new("未知 · 未记录", null, UnknownColor) : new("预计冷却已到 · 待触发", null, ReadyColor);
@@ -34,7 +35,8 @@ internal static class FateTiming
     public static FateTimingResult ForMarker(FateDefinition fate, FateRecord? record, FateTimingResult detail, DateTimeOffset now)
     {
         if (record is { Active: true }) return detail;
-        var ready = record?.Appeared.AddMinutes(fate.Seed.CooldownMinutes);
+        var ready = record != null && FateHistoryCache.IsRecent(record.Appeared, now)
+            ? record.Appeared.AddMinutes(fate.Seed.CooldownMinutes) : (DateTimeOffset?)null;
         return ready > now ? new("刷新剩余", ready, detail.Color) : detail;
     }
 

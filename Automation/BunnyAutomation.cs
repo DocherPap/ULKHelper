@@ -65,7 +65,7 @@ internal sealed partial class AutomationHelpers
             var island = ElementalMaps?.Islands.FirstOrDefault(i => i.Territory == world.Territory);
             if (bunnyTracker == null || island == null || world.Territory != territory || ids.Count is < 1 or > 2
                 || ids.Any(id => !island.Fates.Any(f => f.Seed.Bunny && f.Seed.Id == id))
-                || !CanMove() || RemoteActive || SurveyActive || commonJourney.Active || trigger.Active || follow.Active
+                || !CanMove() || RemoteActive || commonJourney.Active || trigger.Active || follow.Active
                 || navigation.Active || combat.CleanupPending)
             { BunnyAutomationStatus = "请在对应岛屿脱战后选择兔子 FATE，并停止其他任务。"; return; }
             bunnySearchOnly = false;

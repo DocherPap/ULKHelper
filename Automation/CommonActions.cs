@@ -18,11 +18,8 @@ internal sealed partial class AutomationHelpers
     private readonly IPartyList commonParty;
     private volatile bool autoInvite, autoAccept;
     private volatile bool walkNearPagosDragon;
-    private bool wasNearPagosDragon;
-    private DateTimeOffset nextDragonCheck;
-    // Local CN BNpcName sheet: 虚无冰雪龙.
-    private const uint PagosDragonNameId = 7473;
-    internal const int PagosDragonWalkRange = 20;
+    private readonly PagosWalkMode pagosWalkMode = new(ReadWalking, WriteWalking);
+    private readonly object dragonWalkOwner = new();
     private string commonStatus = "请选择常用功能。";
     private bool commonUsesNavigation, commonUsesFollow;
     private DateTimeOffset nextInvite, nextAccept, nextShout;
@@ -33,7 +30,7 @@ internal sealed partial class AutomationHelpers
     public bool AutoAccept => autoAccept;
     public bool CheckPagosRing => commonJourney.CheckPagosRing;
     public bool WalkNearPagosDragon => walkNearPagosDragon;
-    public string CommonStatus => bunnySearchOnly ? BunnyAutomationStatus : SurveyActive ? surveyStatus : commonJourney.Active ? commonJourney.Status
+    public string CommonStatus => bunnySearchOnly ? BunnyAutomationStatus : commonJourney.Active ? commonJourney.Status
         : commonUsesFollow ? follow.Status : commonUsesNavigation ? navigation.Status : commonStatus;
 
     public void SetCommonParty(bool invite, bool enabled) => commands.Enqueue(() =>
@@ -52,41 +49,55 @@ internal sealed partial class AutomationHelpers
     public void SetWalkNearPagosDragon(bool enabled) => commands.Enqueue(() =>
     {
         walkNearPagosDragon = enabled;
-        wasNearPagosDragon = false;
-        nextDragonCheck = default;
+        if (!enabled) pagosWalkMode.Set(dragonWalkOwner, false);
         settings?.Put("common.walkNearPagosDragon", enabled);
     });
 
-    private unsafe void TickPagosDragon(WorldContext world, bool loading, DateTimeOffset now)
+    private void TickPagosDragon(WorldContext world, bool loading)
     {
-        if (!walkNearPagosDragon || world.Territory != CommonJourney.Pagos)
-        {
-            wasNearPagosDragon = false;
-            return;
-        }
-        if (loading || !SafeState() || now < nextDragonCheck || objects.LocalPlayer is not { } player) return;
-        nextDragonCheck = now.AddMilliseconds(100);
-        var nearby = objects.OfType<IBattleNpc>().Any(npc => npc.NameId == PagosDragonNameId && !npc.IsDead
-            && ArrivalRules.HitboxEdgeDistance3D(player.Position, npc.Position, npc.HitboxRadius) <= PagosDragonWalkRange);
-        if (nearby && !wasNearPagosDragon)
-        {
-            var control = Control.Instance();
-            if (control == null) return;
-            if (!control->IsWalking) control->IsWalking = true;
-        }
-        wasNearPagosDragon = nearby;
+        if (loading || objects.LocalPlayer is not { } player) return;
+        var walkRequired = walkNearPagosDragon || navigation.HandlingPlatform || trigger.HandlingPlatform || bunnyTravel.HandlingPlatform;
+        pagosWalkMode.Set(dragonWalkOwner, walkRequired && world.Territory == PagosCliffRoutes.Territory
+            && world.Map == PagosCliffRoutes.Map && !player.IsDead && PagosWalkMode.NearDragon(player.Position));
+    }
+
+    private static unsafe bool? ReadWalking()
+    {
+        var control = Control.Instance();
+        return control == null ? null : control->IsWalking;
+    }
+
+    private static unsafe void WriteWalking(bool value)
+    {
+        var control = Control.Instance();
+        if (control != null) control->IsWalking = value;
     }
 
     private void StopTasks(string remoteReason = "已从游戏内停止 Discord 任务。")
     {
         StopRemote(remoteReason);
         StopBunnyAutomation("已停止自动挖宝。");
-        if (SurveyActive) StopSurvey("已停止元灵巡查。");
         commonJourney.Stop("已停止常用功能。");
         trigger.Stop();
         follow.Stop();
         navigation.Stop();
         arrivalGame.Reset();
+    }
+
+    private (WorldContext World, DateTimeOffset Deadline)? manualIslandExit;
+
+    private void TickManualIslandExit(bool loading, DateTimeOffset now)
+    {
+        if (manualIslandExit is not { } exit) return;
+        var world = Context();
+        if (!client.IsLoggedIn || world.PlayerId != 0 && world.PlayerId != exit.World.PlayerId)
+            commonStatus = "角色已变更，退岛结果无法确认。";
+        else if (!loading && world.Territory != 0 && world.PlayerId == exit.World.PlayerId && !IsEureka(world.Territory))
+            commonStatus = "已退出优雷卡。";
+        else if (now >= exit.Deadline)
+            commonStatus = "未能确认退岛，请检查当前区域。";
+        else return;
+        manualIslandExit = null;
     }
 
     public void EatFate(MapDestination destination) => RunCommon(CommonAction.EatFate, destination);
@@ -140,9 +151,10 @@ internal sealed partial class AutomationHelpers
             }
             return;
         }
+        if (manualIslandExit != null) return;
         if (!SafeState() || objects.LocalPlayer is not { } player)
         { commonStatus = "请结束交互后重试。"; return; }
-        if (RemoteActive || BunnyAutomationActive || SurveyActive || commonJourney.Active || trigger.Active || follow.Active || navigation.Active || combat.CleanupPending)
+        if (RemoteActive || BunnyAutomationActive || commonJourney.Active || trigger.Active || follow.Active || navigation.Active || combat.CleanupPending)
         { commonStatus = "请先停止当前任务。"; return; }
 
         if (action is CommonAction.Entrance or CommonAction.Potion or CommonAction.Anemos or CommonAction.Pagos or CommonAction.Pyros or CommonAction.Hydatos)
@@ -155,9 +167,13 @@ internal sealed partial class AutomationHelpers
         if (!IsEureka(world.Territory)) { commonStatus = "请先进入优雷卡岛内。"; return; }
         switch (action)
         {
-            case CommonAction.ElementalSurvey:
-                if (conditions[ConditionFlag.InCombat]) { commonStatus = "请脱战后再检查元灵。"; return; }
-                StartElementalSurvey(world, player.Position, now);
+            case CommonAction.LeaveIsland:
+                if (TryRequestIslandExit(world))
+                {
+                    manualIslandExit = (world, now.AddSeconds(30));
+                    commonStatus = "已提交退岛，等待切区。";
+                }
+                else commonStatus = "当前无法退出优雷卡，请确认已脱战且游戏允许退出。";
                 break;
             case CommonAction.BunnyTreasure:
                 StartBunnyTreasure(world, now);

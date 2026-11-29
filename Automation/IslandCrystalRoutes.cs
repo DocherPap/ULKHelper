@@ -30,6 +30,12 @@ internal static class IslandCrystalRoutes
             return crystal.Position with { Y = point.Y };
         return null;
     }
+    public static bool WithinInteractionRange(Vector3 player, Vector3 crystal) =>
+        Vector3.DistanceSquared(player, crystal) <= GroundRadius * GroundRadius;
+
+    public static MapDestination NearCrystalDestination(WorldContext world, Vector3 anchor) =>
+        new(world.Territory, world.Map, anchor, "最近水晶附近");
+
     public static IslandCrystal? Entrance(uint territory) => All.FirstOrDefault(p => p.Territory == territory);
     public static MapDestination? CampDestination(WorldContext world, Vector3 player) =>
         Entrance(world.Territory) is { } crystal
@@ -76,7 +82,7 @@ internal static class IslandCrystalRoutes
 
 internal sealed class CrystalPathPlanner(INavigationMesh mesh, uint territory, Vector3 player, Vector3 goal,
     DateTimeOffset started, float nearbyGroundRadius, bool knownHeight = false, Func<Vector3, bool>? destinationFilter = null,
-    float? endpointTolerance = null, Func<IslandCrystal, Vector3?>? locateCrystal = null) : IDisposable
+    float? endpointTolerance = null, Func<IslandCrystal, Vector3?>? locateCrystal = null, uint? targetCrystal = null) : IDisposable
 {
     private readonly record struct Leg(Vector3 From, Vector3 To);
     private readonly Dictionary<Leg, float> lengths = new();
@@ -112,7 +118,7 @@ internal sealed class CrystalPathPlanner(INavigationMesh mesh, uint territory, V
                 .Select(c => (c.Crystal, c.Ground!.Value)).ToArray();
             if (points.Length < 2)
             { Decision = $"仅找到{points.Length}处水晶附近可用地面（先2米，失败后3米），无法完整比较"; return true; }
-            sources = points.OrderBy(c => NavigationRules.Distance(player, c.Ground)).Take(2).Select(c => c.Crystal).ToArray();
+            sources = points.OrderBy(c => NavigationRules.Distance(player, c.Ground)).Take(targetCrystal.HasValue ? points.Length : 2).Select(c => c.Crystal).ToArray();
             QueueLeg(new(player, destination));
             foreach (var point in points)
             {
@@ -160,12 +166,18 @@ internal sealed class CrystalPathPlanner(INavigationMesh mesh, uint territory, V
 
         var direct = lengths[new(player, destination)];
         var candidates = (from a in points where sources.Contains(a.Crystal)
-            from b in points where a.Crystal != b.Crystal
+            from b in points where a.Crystal != b.Crystal && (targetCrystal == null || b.Crystal.PlaceNameId == targetCrystal)
             let cost = lengths[new(player, a.Ground)] + lengths[new(b.Ground, destination)]
             where float.IsFinite(cost)
             orderby cost, a.Crystal.PlaceNameId, b.Crystal.PlaceNameId
             select new CrystalRoute(a.Crystal, b.Crystal, cost)).ToArray();
-        Routes = candidates.Where(r => direct - r.Cost >= IslandCrystalRoutes.MinimumWalkingSavings).ToArray();
+        if (targetCrystal is { } upper)
+        {
+            var nearest = points.Where(p => sources.Contains(p.Crystal))
+                .MinBy(p => lengths[new(player, p.Ground)]);
+            Routes = nearest.Crystal.PlaceNameId == upper && float.IsFinite(direct) ? [] : candidates;
+        }
+        else Routes = candidates.Where(r => direct - r.Cost >= IslandCrystalRoutes.MinimumWalkingSavings).ToArray();
         Decision = candidates.Length == 0
             ? $"{points.Length}处水晶地面有效，但未取得完整水晶步行路线，直达={direct:0.0}米"
             : $"直达={direct:0.0}米，最短水晶步行={candidates[0].Cost:0.0}米，需节省{IslandCrystalRoutes.MinimumWalkingSavings:0}米";

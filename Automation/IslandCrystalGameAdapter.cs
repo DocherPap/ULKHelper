@@ -55,13 +55,14 @@ internal sealed unsafe class IslandCrystalGameAdapter(IObjectTable objects, IGam
         var recognized = objects.Where(IsCrystal).ToArray();
         var nearSource = recognized.Where(o => NavigationRules.Distance(o.Position, source.Position) < 10).ToArray();
         var selectable = nearSource.Where(o => o.IsTargetable).ToArray();
-        var crystal = selectable.Where(o => Vector3.Distance(o.Position, player.Position) <= 5)
-            .OrderBy(o => Vector3.Distance(o.Position, player.Position)).FirstOrDefault();
+        var crystal = selectable.Length == 1 ? selectable[0] : null;
         var targets = TargetSystem.Instance();
         if (recognized.Length == 0) return Fail("没有识别到已加载的水晶对象；请复制包含现场状态的报告。");
         if (nearSource.Length == 0) return Fail($"已识别{recognized.Length}个水晶，但没有位于源水晶{source.PlaceNameId}参考点10米内的对象。");
         if (selectable.Length == 0) return Fail("源水晶对象已加载，但当前不可选中。");
-        if (crystal == null) return Fail($"源水晶已识别，实际距离{selectable.Min(o => Vector3.Distance(o.Position, player.Position)):0.0}米，超过5米交互范围。");
+        if (crystal == null) return Fail("源水晶位置附近有多个候选，未打开菜单。");
+        if (!IslandCrystalRoutes.WithinInteractionRange(player.Position, crystal.Position))
+            return Fail($"源水晶实际距离{Vector3.Distance(player.Position, crystal.Position):0.0}米，尚未进入2米交互范围。");
         if (targets == null) return Fail("游戏目标系统尚未就绪。");
         targets->SetHardTarget((GameObject*)crystal.Address);
         if ((ulong)targets->GetTargetObjectId() != crystal.GameObjectId) return Fail("无法选中源水晶。");

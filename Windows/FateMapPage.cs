@@ -433,6 +433,7 @@ internal sealed class FateMapPage(IFateMapProvider provider, IMapTextures textur
         var snapshot = provider.Snapshot;
         if (provider.Islands.Count == 0) { ImGui.TextWrapped(snapshot.Status); return; }
         RefreshIsland(snapshot);
+        var paneHeight = Math.Max(1, ImGui.GetContentRegionAvail().Y - ImGui.GetStyle().CellPadding.Y * 2);
         LayoutSettings.RememberTable("##FateMapLayout");
         if (!ImGui.BeginTable("##FateMapLayout", 2, ImGuiTableFlags.Resizable | ImGuiTableFlags.BordersInnerV)) return;
         try
@@ -442,7 +443,7 @@ internal sealed class FateMapPage(IFateMapProvider provider, IMapTextures textur
             ImGui.TableNextRow();
             ImGui.TableNextColumn();
             var now = DateTimeOffset.UtcNow;
-            var showMap = ImGui.BeginChild("##IslandMap", Vector2.Zero);
+            var showMap = ImGui.BeginChild("##IslandMap", new Vector2(0, paneHeight));
             if (showMap)
             {
                 ImGui.SetNextItemWidth(ImGui.CalcTextSize("常风之地").X + ImGui.GetFrameHeight() * 2);
@@ -468,7 +469,7 @@ internal sealed class FateMapPage(IFateMapProvider provider, IMapTextures textur
             ImGui.EndChild();
 
             ImGui.TableNextColumn();
-            if (ImGui.BeginChild("##FateDetails", Vector2.Zero))
+            if (ImGui.BeginChild("##FateDetails", new Vector2(0, paneHeight)))
             {
                 DrawSelectedFate(island, snapshot);
                 if (navigation != null) { DrawAutomationDivider(); DrawTriggerPlanner(island, snapshot); }
@@ -763,10 +764,12 @@ internal sealed class FateMapPage(IFateMapProvider provider, IMapTextures textur
             ImGui.BeginDisabled(snapshot.CurrentTerritory != island.Territory || record is { Active: true });
             ImGui.SetNextItemWidth(ImGui.GetFontSize() * 4.5f);
             ImGui.InputFloat("##MinutesAgo", ref minutesAgo, 0, 0, "%.1f 分");
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("出现于多少分钟前");
-            minutesAgo = Math.Clamp(minutesAgo, 0, 240);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("出现于多少分钟前，仅补记近 3 小时的历史");
+            minutesAgo = Math.Clamp(minutesAgo, 0, (float)FateHistoryCache.Retention.TotalMinutes);
             ImGui.SameLine();
+            ImGui.BeginDisabled(!(minutesAgo < FateHistoryCache.Retention.TotalMinutes));
             if (ImGui.SmallButton("补记")) { provider.RecordAppearance(selected, minutesAgo); nextTiming = default; }
+            ImGui.EndDisabled();
             ImGui.SameLine();
             if (ImGui.SmallButton("清除")) { provider.ClearRecord(selected); nextTiming = default; }
             ImGui.EndDisabled();

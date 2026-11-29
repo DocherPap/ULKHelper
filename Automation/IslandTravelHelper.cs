@@ -11,10 +11,12 @@ internal interface ICrystalCombat
 }
 
 internal sealed class IslandTravelHelper(INavigationMesh mesh, IIslandCrystalActions crystals, IArrivalActions mount,
-    ICrystalCombat? combat = null) : IDisposable
+    ICrystalCombat? combat = null, PagosWalkMode? walkMode = null) : IDisposable
 {
     private readonly DestinationNavigationHelper walk = new(mesh);
-    private readonly CliffEscapeHelper cliff = new(mesh, mount, combat);
+    private readonly CliffEscapeHelper cliff = new(mesh, mount, combat, walkMode: walkMode);
+    private PagosPlatform? pagosEntry;
+    private bool pagosReturn, pagosPlatformFinal;
     private bool cliffAttempted;
     private MapDestination? goal, arrival;
     private CrystalRoute? route;
@@ -38,11 +40,10 @@ internal sealed class IslandTravelHelper(INavigationMesh mesh, IIslandCrystalAct
     private float finalNearbyGroundRadius;
     private float? finalGroundSearchRadius;
     private Func<Vector3, bool>? finalGroundFilter;
-    private IReadOnlySet<uint>? surveyVisited;
-    public bool SurveyExhausted { get; private set; }
     private readonly TravelMountHelper travelMount = new(mount);
     public bool Active { get; private set; }
     public bool HandlingCliff => Active && phase == Phase.Cliff;
+    public bool HandlingPlatform => Active && (pagosEntry != null || pagosReturn || pagosPlatformFinal);
     public bool Transferring => Active && phase == Phase.Transfer;
     public bool Interacting => Active && phase == Phase.Menu;
     public Vector3? LocateCrystal(IslandCrystal crystal) => crystals.Locate(crystal);
@@ -84,9 +85,62 @@ internal sealed class IslandTravelHelper(INavigationMesh mesh, IIslandCrystalAct
         verifiedFinalEndpointTolerance = verifiedEndpointTolerance;
         this.preferCrystals = preferCrystals;
         Active = true;
+        if (PlanPagos(player, fates, now)) return;
         if (!unknownHeight && StartCliff(player, now, destination.Position)) return;
         PlanJourney(player, fates, now);
     }
+    private bool PlanPagos(Vector3 player, IReadOnlyList<FateEntry> fates, DateTimeOffset now, bool fromFirstLayer = false)
+    {
+        if (context.Territory != PagosCliffRoutes.Territory || context.Map != PagosCliffRoutes.Map || bypassCrystalsInCombat) return false;
+        var source = fromFirstLayer ? null : PagosCliffRoutes.At(player);
+        var target = PagosCliffRoutes.ForFate(goal!.FateId) ?? (finalUnknownHeight ? null : PagosCliffRoutes.At(goal.Position));
+        if (source == null && target == null) return false;
+        if (source == target && target != null)
+        {
+            FinishOnPlatform(target, player, fates, now);
+            return true;
+        }
+        if (source != null)
+        {
+            pagosReturn = true;
+            StartPagosCliff(source.Return.Step, player, false, now);
+            return true;
+        }
+        var drop = target!.Entry.Step;
+        pagosEntry = target;
+        if (useCrystals && mesh.SupportsRouteEstimates)
+        {
+            planner = new(mesh, context.Territory, player, drop.Approach, now, 2, knownHeight: true,
+                destinationFilter: p => Vector3.Distance(p, drop.Approach) <= .5f,
+                endpointTolerance: .5f, locateCrystal: crystals.Locate,
+                targetCrystal: target.UpperCrystal);
+            phase = Phase.Plan;
+            Status = $"核对{target.Name}同侧第三层水晶与崖沿路线。";
+        }
+        else StartPagosCliff(drop, player, true, now);
+        return true;
+    }
+
+    private void StartPagosCliff(CliffStep step, Vector3 player, bool entry, DateTimeOffset now)
+    {
+        if (!cliff.StartDirected(step, player, entry, requireMount, now))
+        { Stop(cliff.Status); return; }
+        phase = Phase.Cliff;
+        Status = cliff.Status;
+    }
+
+    private void FinishOnPlatform(PagosPlatform platform, Vector3 player, IReadOnlyList<FateEntry> fates, DateTimeOffset now)
+    {
+        pagosPlatformFinal = true;
+        var filter = finalGroundFilter;
+        finalGroundFilter = point => platform.Contains(point) && filter?.Invoke(point) != false;
+        if (finalUnknownHeight && !platform.Contains(goal!.Position))
+            goal = goal with { Position = goal.Position with { Y = platform.Return.Takeoff.Y } };
+        finalUnknownHeight = false;
+        verifiedFinalEndpointTolerance ??= .5f;
+        Final(player, fates, now);
+    }
+
     private void PlanJourney(Vector3 player, IReadOnlyList<FateEntry> fates, DateTimeOffset now)
     {
         if (useCrystals && preferCrystals && mesh.SupportsRouteEstimates)
@@ -102,7 +156,7 @@ internal sealed class IslandTravelHelper(INavigationMesh mesh, IIslandCrystalAct
     }
     private bool StartCliff(Vector3 player, DateTimeOffset now, Vector3? target = null)
     {
-        if (cliffAttempted || bypassCrystalsInCombat || surveyVisited != null) return false;
+        if (cliffAttempted || bypassCrystalsInCombat || context.Territory == PagosCliffRoutes.Territory) return false;
         if (!mesh.SupportsRouteEstimates || !IslandCliffRoutes.All.Any(r => r.Territory == context.Territory
             && IslandCliffRoutes.Contains(r, player))) return false;
         var nearest = IslandCrystalRoutes.Nearest(context.Territory, player);
@@ -115,14 +169,18 @@ internal sealed class IslandTravelHelper(INavigationMesh mesh, IIslandCrystalAct
         bool summonMount, bool useCrystals = true)
     {
         const float distance = 50;
-        var stop = ArrivalRules.Position(player, centre.Position, distance);
+        var stop = PagosCliffRoutes.ForFate(centre.FateId) != null
+            ? centre.Position : ArrivalRules.Position(player, centre.Position, distance);
         Start(centre with { Position = stop }, world, player, [], now, summonMount, useCrystals,
             waitWithoutFate: false, arrivalRadius: 1, preferCrystals: true,
-            groundFilter: p => NavigationRules.Distance(p, centre.Position) >= distance - .05f);
+            groundFilter: PagosCliffRoutes.ForFate(centre.FateId) != null
+                ? null : p => NavigationRules.Distance(p, centre.Position) >= distance - .05f);
     }
 
     private CrystalRoute? ChooseRoute(Vector3 player, IslandCrystal? source = null, IReadOnlySet<uint>? available = null)
-        => measuredRoutes == null
+        => pagosEntry != null ? measuredRoutes?.FirstOrDefault(r => (source == null || r.Source == source)
+                && (available == null || available.Contains(r.Target.PlaceNameId)))
+            : measuredRoutes == null
             ? IslandCrystalRoutes.Choose(context.Territory, player, goal!.Position, source, available)
             : measuredRoutes.FirstOrDefault(r => (source == null || r.Source == source)
                 && (available == null || available.Contains(r.Target.PlaceNameId)));
@@ -149,27 +207,13 @@ internal sealed class IslandTravelHelper(INavigationMesh mesh, IIslandCrystalAct
         if (route == null) Final(player, fates, now);
         else BeginSource(player, fates, now);
     }
-    public void StartSurveyLeg(IslandCrystal source, WorldContext world, Vector3 player,
-        IReadOnlySet<uint> visited, DateTimeOffset now)
-    {
-        Stop();
-        SurveyExhausted = false;
-        if (source.Territory != world.Territory || !NavigationRules.Finite(player)) { Stop("巡查源水晶无效。"); return; }
-        surveyVisited = visited;
-        context = world;
-        started = now;
-        goal = new(world.Territory, world.Map, source.Position, "元灵巡查");
-        route = new(source, source, 0);
-        Active = true;
-        BeginSource(player, [], now);
-    }
     private void BeginSource(Vector3 player, IReadOnlyList<FateEntry> fates, DateTimeOffset now)
     {
         var source = route!.Source;
+        sourceAnchor = null;
         phase = Phase.Source;
         var liveSource = crystals.Locate(source);
-        if (liveSource is { } live ? Vector3.Distance(player, live) <= 4
-            : NavigationRules.Distance(player, source.Position) <= 3 && (surveyVisited != null || preferCrystals))
+        if (liveSource is { } live && IslandCrystalRoutes.WithinInteractionRange(player, live))
         {
             EnterMenu(now);
             return;
@@ -177,9 +221,9 @@ internal sealed class IslandTravelHelper(INavigationMesh mesh, IIslandCrystalAct
         var anchor = IslandCrystalRoutes.GroundAnchor(source, player, mesh, liveSource);
         if (anchor == null) { Fallback(player, fates, now, "水晶2米内没有可用的地面参考。"); return; }
         sourceAnchor = anchor;
-        walk.Start(goal! with { Position = anchor.Value }, context, player, [], now, false, 2, unknownHeight: false,
-            groundSearchRadius: IslandCrystalRoutes.GroundRadius, verifiedEndpointTolerance: .5f,
-            groundFilter: p => IslandCrystalRoutes.NearGround(p, anchor.Value, IslandCrystalRoutes.ExpandedGroundRadius), expandGroundSearch: true);
+        walk.Start(IslandCrystalRoutes.NearCrystalDestination(context, anchor.Value), context, player, [], now, false,
+            arrivalRadius: .5f, unknownHeight: false, groundSearchRadius: IslandCrystalRoutes.GroundRadius,
+            verifiedEndpointTolerance: .5f, groundFilter: p => IslandCrystalRoutes.NearGround(p, anchor.Value));
         if (walk.Active) Status = "前往岛内水晶。";
         else if (mesh.Ready && !mesh.Busy && mesh.Route.Count == 0) Fallback(player, fates, now, walk.Status);
         else Stop(walk.Status);
@@ -199,7 +243,20 @@ internal sealed class IslandTravelHelper(INavigationMesh mesh, IIslandCrystalAct
                 if (!cliff.Succeeded) { Stop(cliff.Status); return; }
                 origin = player;
                 measuredRoutes = null; measuredDecision = null; route = null;
-                PlanJourney(player, fates, now);
+                if (pagosEntry is { } platform)
+                {
+                    pagosEntry = null;
+                    if (!platform.Contains(player)) { Stop("自然落地后未进入目标平台，已停止导航。"); return; }
+                    FinishOnPlatform(platform, player, fates, now);
+                }
+                else
+                {
+                    var returned = pagosReturn;
+                    pagosReturn = false;
+                    if (!returned) PlanJourney(player, fates, now);
+                    else if (PagosCliffRoutes.At(player) != null) Stop("自然落地后仍位于悬崖平台，已停止导航。");
+                    else if (!PlanPagos(player, fates, now, fromFirstLayer: true)) Final(player, fates, now);
+                }
                 return;
             }
             if (inCombat && bypassCrystalsInCombat && phase is (Phase.Plan or Phase.Mount or Phase.Source or Phase.Menu))
@@ -278,14 +335,15 @@ internal sealed class IslandTravelHelper(INavigationMesh mesh, IIslandCrystalAct
                 if (now - phaseAt >= TimeSpan.FromSeconds(45)) { Stop("未能确认岛内传送落地，已停止。"); return; }
                 if (transferScreen || !safe || casting || NavigationRules.Distance(player, route!.Target.Position) > 15) return;
                 if (now - phaseAt < TimeSpan.FromSeconds(1)) return;
-                if (surveyVisited != null)
-                {
-                    var reached = goal! with { Position = route.Target.Position };
-                    Stop("巡查水晶已落地。");
-                    arrival = reached;
-                    return;
-                }
                 PrepareFinal(player, fates, now); return;
+            }
+            if (phase == Phase.Source && crystals.Locate(route!.Source) is { } actual
+                && IslandCrystalRoutes.WithinInteractionRange(player, actual))
+            {
+                if (mesh.Busy || mesh.Route.Count > 0 && !walk.OwnsMovement)
+                { Stop("其他导航占用中，未打开水晶菜单。"); return; }
+                walk.Stop();
+                EnterMenu(now);
             }
             if (phase == Phase.Source || phase == Phase.Final)
             {
@@ -310,7 +368,7 @@ internal sealed class IslandTravelHelper(INavigationMesh mesh, IIslandCrystalAct
                 if (phase == Phase.Final) { var reached = goal; Stop("已到达目的地。"); arrival = reached; return; }
                 EnterMenu(now);
             }
-            if (inCombat && surveyVisited == null)
+            if (inCombat)
             {
                 if (combat == null) { Fallback(player, fates, now, "战斗中无法使用水晶传送。"); return; }
                 if (crystalCombatAt == null)
@@ -341,12 +399,17 @@ internal sealed class IslandTravelHelper(INavigationMesh mesh, IIslandCrystalAct
                 if (dismounts++ >= 3) { Stop("无法下坐骑进行水晶传送。"); return; }
                 nextDismount = now.AddSeconds(3); mount.Dismount(); return;
             }
-            if (!opened && !sourceReapproached && crystals.Locate(route!.Source) is { } liveSource
-                && Vector3.Distance(player, liveSource) > 4)
+            if (!opened)
             {
-                sourceReapproached = true;
-                BeginSource(player, fates, now);
-                return;
+                if (crystals.Locate(route!.Source) is not { } liveSource)
+                { Status = "已靠近水晶，等待实际水晶加载。"; return; }
+                if (!IslandCrystalRoutes.WithinInteractionRange(player, liveSource))
+                {
+                    if (sourceReapproached) { Fallback(player, fates, now, "未进入源水晶有效交互距离。"); return; }
+                    sourceReapproached = true;
+                    BeginSource(player, fates, now);
+                    return;
+                }
             }
             var choices = crystals.Choices();
             if (choices == null)
@@ -359,20 +422,7 @@ internal sealed class IslandTravelHelper(INavigationMesh mesh, IIslandCrystalAct
                 }
                 return;
             }
-            CrystalRoute? availableRoute;
-            if (surveyVisited is { } visited)
-            {
-                var next = IslandCrystalRoutes.All.FirstOrDefault(c => c.Territory == world.Territory
-                    && c != route!.Source && !visited.Contains(c.PlaceNameId) && choices.Contains(c.PlaceNameId));
-                if (next == null)
-                {
-                    Stop("已巡查全部可用水晶。");
-                    SurveyExhausted = true;
-                    return;
-                }
-                availableRoute = new(route!.Source, next, 0);
-            }
-            else availableRoute = ChooseRoute(origin, route!.Source, choices);
+            var availableRoute = ChooseRoute(origin, route!.Source, choices);
             if (availableRoute == null) { Fallback(player, fates, now, "菜单中无已解锁且有收益的目标水晶。"); return; }
             route = availableRoute;
             if (!crystals.Select(route.Target)) { Fallback(player, fates, now, "未能唯一匹配并选择传送菜单条目。"); return; }
@@ -388,7 +438,6 @@ internal sealed class IslandTravelHelper(INavigationMesh mesh, IIslandCrystalAct
     private bool opened, sourceReapproached;
     private void Fallback(Vector3 player, IReadOnlyList<FateEntry> fates, DateTimeOffset now, string reason = "源水晶路径不可达。")
     {
-        if (surveyVisited != null) { Stop(reason); return; }
         CrystalDecision = reason + "回退直接前往。"; crystals.Cancel(); PrepareFinal(player, fates, now);
     }
     private void PrepareFinal(Vector3 player, IReadOnlyList<FateEntry> fates, DateTimeOffset now)
@@ -398,6 +447,11 @@ internal sealed class IslandTravelHelper(INavigationMesh mesh, IIslandCrystalAct
     }
     private void Final(Vector3 player, IReadOnlyList<FateEntry> fates, DateTimeOffset now)
     {
+        if (pagosEntry is { } platform)
+        {
+            StartPagosCliff(platform.Entry.Step, player, true, now);
+            return;
+        }
         phase = Phase.Final;
         walk.Start(goal!, context, player, fates, now, waitWithoutFate, finalArrivalRadius, finalUnknownHeight,
             nearbyGroundRadius: finalNearbyGroundRadius, groundFilter: finalGroundFilter, verifiedEndpointTolerance: verifiedFinalEndpointTolerance,
@@ -416,7 +470,8 @@ internal sealed class IslandTravelHelper(INavigationMesh mesh, IIslandCrystalAct
         measuredRoutes = null;
         measuredDecision = null;
         cliff.Stop(); cliffAttempted = false;
-        Active = false; arrival = null; opened = false; sourceReapproached = false; surveyVisited = null; walk.Stop();
+        pagosEntry = null; pagosReturn = pagosPlatformFinal = false;
+        Active = false; arrival = null; opened = false; sourceReapproached = false; walk.Stop();
         try { crystals.Cancel(); } catch { }
         Status = reason;
     }

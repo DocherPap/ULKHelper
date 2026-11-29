@@ -46,18 +46,48 @@ internal sealed class DiscordCommandRules
         (1412, "my moyu"), (1413, "xiang"), (1415, "pn piniao"), (1416, "lh laohu"),
         (1417, "dfn dafonie"), (1422, "gly guanglingyao"),
     ];
-    private readonly (string Name, DiscordTarget Target)[] aliases;
+    private readonly (string Name, DiscordTarget Target)[] aliases, fateAliases;
 
     public DiscordCommandRules(IEnumerable<(string Name, uint Id)> worlds, Func<ushort, string> fateName)
     {
+        fateAliases = FateSeeds.All.Where(f => !f.Bunny).SelectMany(f => new[] { f.ShortName, fateName(f.Id) }
+                .Select(n => (Normalize(n), new DiscordTarget(Territory: f.Territory, Fate: f.Id))))
+            .Concat(Specials.Select(f => FateAlias(f.Id, f.Alias)))
+            .Concat(Pinyin.SelectMany(f => f.Aliases.Split(' ').Select(alias => FateAlias(f.Id, alias))))
+            .Concat(new[] { FateAlias(1340, "狗子"), FateAlias(1340, "gz"), FateAlias(1338, "嫂子"),
+                FateAlias(1338, "sz"), FateAlias(1335, "大脚"), FateAlias(1335, "dj"), FateAlias(1403, "gz") })
+            .Where(a => a.Item1.Length > 0).Distinct().ToArray();
         aliases = worlds.Select(w => (Normalize(w.Name), new DiscordTarget(World: w.Id)))
             .Concat(Islands.SelectMany(i => i.Names.Select(n => (n, new DiscordTarget(Territory: i.Id)))))
-            .Concat(FateSeeds.All.Where(f => !f.Bunny).SelectMany(f => new[] { f.ShortName, fateName(f.Id) }
-                .Select(n => (Normalize(n), new DiscordTarget(Territory: f.Territory, Fate: f.Id)))))
-            .Concat(Specials.Select(f => (f.Alias, new DiscordTarget(Territory: FateSeeds.All.Single(s => s.Id == f.Id).Territory, Fate: f.Id))))
-            .Concat(Pinyin.SelectMany(f => f.Aliases.Split(' ').Select(alias => (alias,
-                new DiscordTarget(Territory: FateSeeds.All.Single(s => s.Id == f.Id).Territory, Fate: f.Id)))))
-            .Where(a => a.Item1.Length > 0).Distinct().ToArray();
+            .Concat(fateAliases).Where(a => a.Item1.Length > 0).Distinct().ToArray();
+    }
+
+    private static (string, DiscordTarget) FateAlias(ushort fate, string name) =>
+        (Normalize(name), new(Territory: FateSeeds.All.Single(s => s.Id == fate).Territory, Fate: fate));
+
+    public (MapDestination? Destination, string? Conflict) ResolveLeader(string text, MapDestination? coordinate,
+        WorldContext world, IReadOnlyList<FateEntry> fates)
+    {
+        if (coordinate is { } foreign && (foreign.Territory != world.Territory || foreign.Map != world.Map)) return (foreign, null);
+        var normalized = Normalize(text);
+        var matches = Match(normalized);
+        if (matches.Length == 0)
+            matches = Regex.Split(text.Normalize(NormalizationForm.FormKC), @"[\s/、,，;；和与]+")
+                .SelectMany(part => Match(Normalize(part))).Distinct().ToArray();
+        if (matches.Length > 1) return (null, "喊话包含多个可能的 FATE，保持原目标。");
+        var byCoordinate = coordinate == null ? null : NavigationRules.FindFate(coordinate.Position, fates, 150);
+        if (matches.Length == 1)
+        {
+            var named = fates.FirstOrDefault(f => f.Id == matches[0]);
+            if (named == null) return (null, "无法取得该 FATE 的本岛坐标。");
+            if (coordinate != null && (byCoordinate?.Id != named.Id || NavigationRules.Distance(coordinate.Position, named.Position) > 150))
+                return (null, "FATE 名称与坐标不一致，保持原目标。");
+            return (new(world.Territory, world.Map, named.Position, named.Name, named.Id), null);
+        }
+        return (coordinate == null || byCoordinate == null ? coordinate : coordinate with { FateId = byCoordinate.Id }, null);
+
+        ushort[] Match(string name) => name.Length == 0 ? [] : fateAliases
+            .Where(a => a.Name == name && a.Target.Territory == world.Territory).Select(a => a.Target.Fate).Distinct().ToArray();
     }
 
     public static string Normalize(string input) =>

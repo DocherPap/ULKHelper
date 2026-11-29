@@ -28,12 +28,21 @@ internal sealed class FateLedger(IReadOnlyList<IslandMap> islands)
     }
     public void Record(ushort id, double minutesAgo, DateTimeOffset now)
     {
-        if (!ids.Contains(id) || !double.IsFinite(minutesAgo) || minutesAgo is < 0 or > 240) return;
+        if (!ids.Contains(id) || !double.IsFinite(minutesAgo) || minutesAgo < 0 || minutesAgo >= FateHistoryCache.Retention.TotalMinutes) return;
         if (records.TryGetValue(id, out var existing) && existing.Active) return;
         records[id] = new(id, now.AddMinutes(-minutesAgo), null, 0, FateActivity.Running, now, false, true);
     }
 
-    public void Observe(IReadOnlyList<FateObservation> observations, DateTimeOffset now)
+    public bool PruneExpired(DateTimeOffset now)
+    {
+        var removed = false;
+        foreach (var (id, record) in records)
+            if (!record.Active && !FateHistoryCache.IsRecent(record.Appeared, now))
+                removed |= records.Remove(id);
+        return removed;
+    }
+
+    public bool Observe(IReadOnlyList<FateObservation> observations, DateTimeOffset now)
     {
         var seen = new HashSet<ushort>();
         foreach (var observation in observations)
@@ -43,10 +52,11 @@ internal sealed class FateLedger(IReadOnlyList<IslandMap> islands)
             records.TryGetValue(observation.Id, out var previous);
             if (previous == null && observation.Activity == FateActivity.Ended && ignoreOldEnded is { } cutoff
                 && (observation.Started == null || observation.Started <= cutoff)) continue;
-            var validStart = observation.Started is { } start && FateHistoryCache.IsRecent(start, now);
-            if (!validStart && observation.Activity == FateActivity.Ended && previous == null) continue;
-            var usePrevious = !validStart && previous != null && (previous.Active || observation.Activity == FateActivity.Ended);
-            var appeared = validStart ? observation.Started!.Value : usePrevious ? previous!.Appeared : now;
+            var observedStart = observation.Started is { } start && start <= now ? start : (DateTimeOffset?)null;
+            if (observation.Activity == FateActivity.Ended && previous == null
+                && (observedStart is not { } endedStart || !FateHistoryCache.IsRecent(endedStart, now))) continue;
+            var usePrevious = observedStart == null && previous != null && (previous.Active || observation.Activity == FateActivity.Ended);
+            var appeared = observedStart ?? (usePrevious ? previous!.Appeared : now);
             var ends = observation.Ends;
             if (bunnyIds.Contains(observation.Id))
             {
@@ -63,5 +73,6 @@ internal sealed class FateLedger(IReadOnlyList<IslandMap> islands)
             // or until an explicit terminal state is observed; do not invent a kill event.
             if (value.Active && !seen.Contains(id) && value.Ends is { } end && now >= end)
                 records[id] = value with { Active = false };
+        return PruneExpired(now);
     }
 }

@@ -39,7 +39,7 @@ internal sealed class LeaderListenerHelper
                 || destination.Territory != territory || destination.Map != map || !NavigationRules.Finite(destination.Position)) continue;
             var restored = mark(destination);
             if (restored) Destination = destination;
-            Status = restored ? "已从最近10条聊天记录取回车头坐标，可开始跟随。" : "历史坐标地图标记失败。";
+            Status = restored ? "已从最近10条聊天记录取回车头目标。" : "历史目标地图标记失败。";
             RecordActivity(message.Time, message.Channel, message.Text, Status);
             return restored;
         }
@@ -72,15 +72,16 @@ internal sealed class LeaderListenerHelper
     }
 
     public bool Receive(PlayerIdentity sender, string channel, string text, MapDestination? link,
-        uint territory, uint map, Vector3 player, DateTimeOffset time, Func<MapDestination, bool> mark, bool following = false)
+        uint territory, uint map, Vector3 player, DateTimeOffset time, Func<MapDestination, bool> mark, bool following = false, string? conflict = null)
     {
         if (!Listening || Leader != sender) return false;
-        var result = "已记录，未发现坐标。";
+        var result = conflict ?? "已记录，未发现坐标或 FATE 名称。";
         if (link != null)
         {
             if (!NavigationRules.Finite(link.Position)) result = "坐标无效，已跳过。";
             else if (link.Territory != territory || link.Map != map) result = "坐标不在当前地图，已跳过。";
-            else if ((!following || Destination != null) && NavigationRules.Overlaps(following ? Destination!.Position : player, link.Position))
+            else if (following ? Destination is { } previous && NavigationRules.SameDestination(previous, link)
+                : link.FateId == null && NavigationRules.Overlaps(player, link.Position))
                 result = "坐标在 25 米内，已跳过。";
             else if (mark(link)) { Destination = link; result = "已在地图标记目的地。"; }
             else result = "地图标记失败。";

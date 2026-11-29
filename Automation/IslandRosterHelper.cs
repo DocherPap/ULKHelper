@@ -44,12 +44,11 @@ internal sealed class IslandRosterHelper(IIslandRosterSource source)
     }
     public int? OtherPlayers(PlayerIdentity self, DateTimeOffset now) => Snapshot.UpdatedAt is { } updated
         && now - updated <= TimeSpan.FromSeconds(90) ? Snapshot.Members.Count(p => p.Identity != self) : null;
-    public IReadOnlyList<PlayerEntry> Merge(IReadOnlyList<PlayerEntry> loaded, IReadOnlyList<IslandMember>? social = null)
+    public IReadOnlyList<PlayerEntry> Merge(IReadOnlyList<PlayerEntry> loaded)
     {
         var positions = loaded.ToDictionary(p => p.Identity);
-        var members = social is { Count: > 0 } ? social : Snapshot.Members;
-        return members.Select(p => positions.GetValueOrDefault(p.Identity)
+        return Snapshot.Members.Select(p => positions.GetValueOrDefault(p.Identity)
             ?? new PlayerEntry(p.Identity, p.WorldName, default, float.PositiveInfinity, false))
-            .Concat(loaded).DistinctBy(p => p.Identity).OrderBy(p => p.Distance).ThenBy(p => p.Identity.Name).ToArray();
+            .OrderBy(p => p.Distance).ThenBy(p => p.Identity.Name).ToArray();
     }
 }

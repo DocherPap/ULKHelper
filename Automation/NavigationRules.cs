@@ -33,6 +33,8 @@ internal static class NavigationRules
     public static bool Finite(Vector3 p) => float.IsFinite(p.X) && float.IsFinite(p.Y) && float.IsFinite(p.Z);
     public static float Distance(Vector3 a, Vector3 b) => Vector2.Distance(new(a.X, a.Z), new(b.X, b.Z));
     public static bool Overlaps(Vector3 player, Vector3 destination) => Distance(player, destination) <= 25;
+    public static bool SameDestination(MapDestination previous, MapDestination next) =>
+        previous.FateId == next.FateId && Overlaps(previous.Position, next.Position);
     public static FateEntry? FindFate(Vector3 destination, IEnumerable<FateEntry> fates, float radius = 50)
         => fates.Where(f => Finite(f.Position) && Distance(destination, f.Position) <= radius)
             .OrderBy(f => Distance(destination, f.Position)).ThenBy(f => f.Id).FirstOrDefault();

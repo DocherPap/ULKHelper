@@ -50,7 +50,7 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
     private int retryCount;
     private MapDestination? retryGoal;
     private string? retryReason;
-    private bool leaderHold, userPaused;
+    private bool leaderHold, userPaused, fateLocked;
     private DateTimeOffset leaderWaitResumeAt;
     private DateTimeOffset leaderWaitRetryAt;
     private bool leaderReplanning;
@@ -144,7 +144,7 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
             pending = destination; pendingFate = fate;
             return;
         }
-        if ((pending ?? goal ?? last) is { } previous && NavigationRules.Overlaps(previous.Position, destination.Position)) return;
+        if ((pending ?? goal ?? last) is { } previous && NavigationRules.SameDestination(previous, destination)) return;
         last = pending = destination;
         pendingFate = fate;
         retryCount = 0; retryAt = default;
@@ -221,7 +221,9 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
                 if (userMoving || temporaryBusy || externalNavigation || manualCombat || frame.Casting || now < idleUntil)
                 { Status = $"跟车暂停：{pauseReason}；空闲2秒后继续。"; return; }
                 userPaused = false; phaseAt = nextAction = now; attempts = 0;
-                if (resumePhase is Phase.Travel or Phase.BossTravel or Phase.UnspawnedTravel or Phase.WaitApproach && goal != null && pending == null)
+                if (fateLocked && resumePhase is Phase.Travel or Phase.BossTravel or Phase.WaitApproach)
+                { phase = Phase.Prepare; bossApproached = false; }
+                else if (resumePhase is Phase.Travel or Phase.BossTravel or Phase.UnspawnedTravel or Phase.WaitApproach && goal != null && pending == null)
                 { pending = goal with { FateId = goalFate }; phase = Phase.Waiting; }
                 else if (resumePhase == Phase.Park) { parkStarted = false; }
                 else if (resumePhase is Phase.Fight or Phase.Engage) phase = Phase.Prepare;
@@ -239,7 +241,7 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
                     else { pending = retryGoal is { } retry ? retry with { FateId = goalFate } : null; phase = Phase.Waiting; }
                 }
             }
-            if (leaderHold && !Transferring && (!frame.InCombat || frame.Mounted)
+            if (leaderHold && !fateLocked && !Transferring && (!frame.InCombat || frame.Mounted)
                 && phase is not (Phase.Remount or Phase.Fight or Phase.Engage or Phase.LeaderWait))
             {
                 travel.Stop(); approach.Stop(); goal = last = null; goalFate = null; encounter = null;
@@ -256,7 +258,7 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
                     else Park(frame.Player, now);
                 }
             }
-            if (pending != null && (navigationOnly || !frame.InCombat || frame.Mounted) && !Transferring
+            if (!fateLocked && pending != null && (navigationOnly || !frame.InCombat || frame.Mounted) && !Transferring
                 && phase is Phase.Waiting or Phase.Travel or Phase.BossTravel or Phase.UnspawnedTravel or Phase.UnspawnedWait
                     or Phase.WaitApproach or Phase.Prepare or Phase.CoordinateWait or Phase.Park or Phase.Standby or Phase.LeaderWait)
             {
@@ -278,10 +280,12 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
                     ? (knownFates ?? []).Concat(fates).FirstOrDefault(f => f.Id == exact)
                     : NavigationRules.FindFate(next.Position, knownFates ?? fates, 150);
                 goalFate = selected?.Id ?? next.FateId;
+                var platform = context.Territory == PagosCliffRoutes.Territory ? PagosCliffRoutes.ForFate(goalFate) : null;
+                if (platform != null) goal = next = next with { FateId = goalFate, Position = selected?.Position ?? next.Position };
                 var live = goalFate is { } id ? LiveFate(id, fates) : null;
                 if (!repeat && !navigationOnly && pendingSelection && live == null)
                 { Stop("选中的 NM 已结束或无法确认。"); return; }
-                if (!repeat && !navigationOnly && live != null && LoadedBoss(observation.Fate, live.Id, live.StartedAt) is { } knownBoss)
+                if (!repeat && !navigationOnly && live != null && (platform == null || platform.Contains(frame.Player)) && LoadedBoss(observation.Fate, live.Id, live.StartedAt) is { } knownBoss)
                 {
                     encounter = (live.Id, live.StartedAt);
                     goal = next with { Position = live.Position };
@@ -309,7 +313,7 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
                 observation = new(null);
                 if (!travel.Active) { RetryFollowing(travel.Status, now); return; }
             }
-            if (!navigationOnly && !Transferring && observation.Fate is { } opening
+            if (!navigationOnly && !Transferring && !travel.HandlingPlatform && observation.Fate is { } opening
                 && encounter is { } expected && opening.Id == expected.Id
                 && (expected.Start <= 0 || opening.StartedAt <= 0 || opening.StartedAt == expected.Start)
                 && (phase is Phase.BossTravel or Phase.WaitApproach || phase == Phase.Travel && opening.BossPosition != null)
@@ -343,6 +347,7 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
                 Status = travel.Status;
                 if (travel.Active) return;
                 if (travel.TakeArrival() == null) { RetryFollowing(travel.Status, now); return; }
+                fateLocked = repeat;
                 bossApproached = true; phase = Phase.Prepare; phaseAt = nextAction = now; attempts = 0;
             }
             if (phase is Phase.Park or Phase.Standby) { TickPark(frame, now); return; }
@@ -357,13 +362,18 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
                     if (!travel.Active) RetryFollowing(travel.Status, now);
                     return;
                 }
-                Status = repeat ? "已到达车头坐标，等待目标 FATE 刷新或新坐标。" : $"等待 {goal!.Label} 刷新（中心约 50 米）。";
-                if (phase == Phase.UnspawnedWait) return;
+                Status = repeat ? "已到达车头坐标，等待当前 FATE 刷新；新目标留待下一程。" : $"等待 {goal!.Label} 刷新（中心约 50 米）。";
+                if (phase == Phase.UnspawnedWait)
+                {
+                    if (now - phaseAt >= TimeSpan.FromMinutes(5)) RetryFollowing("等待目标 FATE 刷新超时。", now);
+                    return;
+                }
                 travel.Tick(frame.World, frame.Player, frame.Safe, transferScreen, frame.Mounted, frame.Casting, [], now, frame.InCombat);
                 if (travel.Active) { Status = repeat ? $"前往车头坐标 · {travel.Status}" : $"前往 {goal!.Label} 中心约 50 米 · {travel.Status}"; return; }
                 if (travel.TakeArrival() == null) { RetryFollowing(travel.Status, now); return; }
                 if (!repeat) { Stop($"已在 {goal!.Label} 中心约 50 米处停下。"); return; }
-                phase = Phase.UnspawnedWait;
+                phase = Phase.UnspawnedWait; phaseAt = now;
+                fateLocked = repeat;
                 return;
             }
             if (phase == Phase.WaitApproach)
@@ -383,12 +393,13 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
                     if (approach.TakeArrival() == null) { RetryFollowing(approach.Status, now); return; }
                 }
                 if (navigationOnly) { Stop("已到达 FATE 头目附近。"); return; }
+                fateLocked = repeat;
                 phase = Phase.Prepare; phaseAt = nextAction = now; attempts = 0;
             }
             if (phase == Phase.Travel)
             {
                 if (encounter == null && FreshFate(goal!, fates) is { } near) encounter = (near.Id, near.StartedAt);
-                if (!travel.Transferring && encounter is { } known && observation.Fate is { } nearby
+                if (!travel.Transferring && !travel.HandlingPlatform && encounter is { } known && observation.Fate is { } nearby
                     && LoadedBoss(nearby, known.Id, known.Start) is { } boss
                     && (!repeat && !navigationOnly || NavigationRules.Distance(frame.Player, goal!.Position) <= Math.Max(50, nearby.WaitDistance + 20)))
                 {
@@ -411,6 +422,7 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
                     TickCoordinateWait(frame, fates, now);
                     return;
                 }
+                fateLocked = repeat;
                 phase = Phase.Prepare; phaseAt = nextAction = now; attempts = 0;
             }
             if (phase == Phase.Remount)
@@ -435,6 +447,7 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
                 {
                     if (eatAvailable) { ContinueEating(frame, fates, now); return; }
                     if (!repeat) { Stop("本次战斗已结束并上坐骑。"); return; }
+                    fateLocked = false;
                     if (leaderHold) { phase = Phase.Waiting; return; }
                     goal = null; goalFate = null; encounter = null;
                     leaderWaitResumeAt = default;
@@ -572,6 +585,7 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
     {
         if (!repeat) { Stop(reason); return; }
         travel.Stop(); approach.Stop();
+        fateLocked = false;
         if (pending != null) { phase = Phase.Waiting; return; }
         if (retryGoal != goal) { retryCount = 0; retryGoal = goal; }
         retryCount++;
@@ -589,6 +603,7 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
     private void Finish(DateTimeOffset now, bool confirmed = true)
     {
         if (confirmed && encounter is { } ended) finishedFates[ended.Id] = ended.Start;
+        fateLocked = repeat;
         approach.Stop(); combat.Disable(); phase = Phase.Remount; phaseAt = nextAction = now; attempts = 0;
         Status = confirmed ? "目标事件已结束，释放本次战斗控制并准备上坐骑。" : "目标 FATE 持续不可见，结束本次追踪并等待脱战。";
     }
@@ -636,6 +651,7 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
         if (started)
         {
             travel.Stop(); approach.Stop(); pulled = bossApproached = true;
+            fateLocked = repeat;
             phase = Phase.Prepare; phaseAt = nextAction = now; attempts = 0;
             Status = "已检测到开怪，取消等待站位并准备接管战斗。";
             return;
@@ -649,7 +665,7 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
         if (fate.NeedsSync == true && NavigationRules.Distance(frame.Player, boss) <= fate.WaitDistance + 2
             && Math.Abs(frame.Player.Y - boss.Y) <= 5)
         {
-            travel.Stop(); approach.Stop(); bossApproached = true; phase = Phase.Prepare;
+            travel.Stop(); approach.Stop(); bossApproached = true; fateLocked = repeat; phase = Phase.Prepare;
             Status = "需要同步，已在15米等待范围内，保持当前位置。";
             return;
         }
@@ -747,8 +763,9 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
     private FateEntry? NearestAvailableFate(Vector3 player, IReadOnlyList<FateEntry> fates) =>
         fates.Where(f => NavigationRules.Finite(f.Position) && !Finished(f))
             .OrderBy(f => NavigationRules.Distance(player, f.Position)).ThenBy(f => f.Id).FirstOrDefault();
-    private FateEntry? FreshFate(MapDestination destination, IReadOnlyList<FateEntry> fates) => NavigationRules.FindFate(destination.Position,
-        fates.Where(f => !Same(f, encounter) && !Finished(f)), 150);
+    private FateEntry? FreshFate(MapDestination destination, IReadOnlyList<FateEntry> fates) =>
+        destination.FateId is { } id ? LiveFate(id, fates)
+            : NavigationRules.FindFate(destination.Position, fates.Where(f => !Same(f, encounter) && !Finished(f)), 150);
     private static bool Same(FateEntry fate, (ushort Id, int Start)? token) => token is { } value
         && fate.Id == value.Id && (fate.StartedAt <= 0 || value.Start <= 0 || fate.StartedAt <= value.Start);
     private void TickLeaderWait(ArrivalFrame frame, IReadOnlyList<FateEntry> fates, Vector3? leaderPosition, DateTimeOffset now)
@@ -854,7 +871,7 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
             // A provisional mesh lookup supplies height only. Keep the radius centred on the crystal.
             var anchor = centre.Value;
             standbyAnchor = anchor;
-            travel.Start(new(context.Territory, context.Map, anchor, "最近水晶附近"), context, frame.Player, [], now,
+            travel.Start(IslandCrystalRoutes.NearCrystalDestination(context, anchor), context, frame.Player, [], now,
                 summonMount: true, useCrystals: false, waitWithoutFate: false,
                 arrivalRadius: .5f, unknownHeight: false, nearbyGroundRadius: 2, verifiedEndpointTolerance: .5f,
                 groundSearchRadius: 2,
@@ -875,7 +892,7 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
         eatAvailable = false;
         coordinateWaitReached = false;
         waitingBoss = null; waitingDistance = 0; waitingSync = null; nextWaitAdjustment = default;
-        leaderHold = userPaused = false; idleUntil = default;
+        leaderHold = userPaused = fateLocked = false; idleUntil = default;
         leaderWaitResumeAt = default;
         leaderWaitRetryAt = default;
         leaderReplanning = false;

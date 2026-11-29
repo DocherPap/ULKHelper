@@ -289,6 +289,12 @@ internal sealed partial class AutomationHelpers
         var now = DateTimeOffset.UtcNow;
         if (now >= pendingDiscordUntil) pendingDiscordTarget = default;
         var matches = rules.Parse(input, remoteRun?.Island ?? pendingDiscordTarget.Territory);
+        if (matches.Length > 1 && IsEureka(client.TerritoryType)
+            && remoteRun == null && pendingDiscordTarget.Territory == 0)
+        {
+            var localMatches = rules.Parse(input, client.TerritoryType);
+            if (localMatches.Length > 0) matches = localMatches;
+        }
         var normalized = DiscordCommandRules.Normalize(input);
         var command = normalized.StartsWith("进岛", StringComparison.Ordinal) ? normalized[2..] : normalized;
         if (remoteRun == null && command.StartsWith("鸟", StringComparison.Ordinal) && matches.Any(t => t.World != 0))
@@ -318,7 +324,7 @@ internal sealed partial class AutomationHelpers
             return "哪个服务器？";
         }
         if (!CanMove()) return "请先登录并退出战斗或交互。";
-        if (BunnyAutomationActive || SurveyActive || commonJourney.Active || trigger.Active || follow.Active
+        if (BunnyAutomationActive || commonJourney.Active || trigger.Active || follow.Active
             || navigation.Active || combat.CleanupPending || conditions[ConditionFlag.InDutyQueue])
             return "已有游戏任务，请先结束当前任务。";
         if (!EnsureTravelMount()) return "无法读取已解锁的可移动坐骑，请在角色就绪后重试。";
@@ -559,7 +565,7 @@ internal sealed partial class AutomationHelpers
             && r.Time <= run.SettlementAt.AddSeconds(12)).Select(r => r.Text).Take(10).ToArray();
         if (run.FateName != "") run.Result = $"{run.FateName}：{run.FateOutcome ?? "未读到明确的 FATE 结算"}。{follow.Status}"
             + (rewards.Length == 0 ? " 未捕获可确认的奖励消息。" : " 结算窗口内的个人获取消息：" + string.Join(" / ", rewards));
-        if (!TryLeaveDiscordIsland(run.IslandContext))
+        if (!TryRequestIslandExit(run.IslandContext))
         {
             StopRemote(run.Result + " 当前无法提交离岛，请手动退出。");
             return;
@@ -569,7 +575,7 @@ internal sealed partial class AutomationHelpers
         remoteStatus = "已提交离岛，等待区域变化。";
     }
 
-    private unsafe bool TryLeaveDiscordIsland(WorldContext island)
+    private unsafe bool TryRequestIslandExit(WorldContext island)
     {
         if (Context() != island || !IsEureka(island.Territory) || !CanMove()
             || !EventFramework.CanLeaveCurrentContent()) return false;

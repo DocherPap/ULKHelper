@@ -109,11 +109,12 @@ internal static class AutoTriggerRules
 
 // Framework-driven, bounded session. All inputs are copied managed observations.
 internal sealed class AutoTriggerHelper(INavigationMesh mesh, IArrivalActions mounts, ITriggerCombat combat, IIslandCrystalActions? crystals = null,
-    Func<TriggerFrame, Vector3, TriggerMob?, bool>? useMobility = null, Func<IReadOnlyList<ulong>, string?>? tryPassiveMagia = null)
+    Func<TriggerFrame, Vector3, TriggerMob?, bool>? useMobility = null, Func<IReadOnlyList<ulong>, string?>? tryPassiveMagia = null,
+    PagosWalkMode? walkMode = null)
 {
     private readonly DestinationNavigationHelper move = new(mesh);
     private readonly DestinationNavigationHelper recovery = new(mesh);
-    private readonly IslandTravelHelper? islandTravel = crystals == null ? null : new(mesh, crystals, mounts, combat as ICrystalCombat);
+    private readonly IslandTravelHelper? islandTravel = crystals == null ? null : new(mesh, crystals, mounts, combat as ICrystalCombat, walkMode);
     private readonly List<TriggerPlan> plans = [];
     private readonly Dictionary<ushort, int> kills = new();
     private readonly Dictionary<ulong, (TriggerMob Mob, DateTimeOffset Seen)> seen = new();
@@ -166,6 +167,7 @@ internal sealed class AutoTriggerHelper(INavigationMesh mesh, IArrivalActions mo
         appearedFateToEat = null;
         return result;
     }
+    public bool HandlingPlatform => islandTravel?.HandlingPlatform == true;
     public bool Transferring => islandTravel?.Transferring == true;
     public bool Interacting => islandTravel?.Interacting == true;
     public string? CrystalDecision => islandTravel?.CrystalDecision;
@@ -254,7 +256,7 @@ internal sealed class AutoTriggerHelper(INavigationMesh mesh, IArrivalActions mo
     }
     private bool Go(Vector3 point, TriggerFrame frame, DateTimeOffset now, bool unknownHeight = false, bool pulling = false)
     {
-        var destination = new MapDestination(world.Territory, world.Map, point, "触发路线");
+        var destination = new MapDestination(world.Territory, world.Map, point, "触发路线", pulling ? null : plans[0].FateId);
         if (StartTravel(destination, frame, now, journey: !pulling, arrivalRadius: pulling ? 2 : 1,
             unknownHeight, endpointTolerance: 3, relaxedArrival: !pulling && plans[0].Mode == TriggerMode.Normal,
             status: out var status)) return true;
@@ -451,7 +453,7 @@ internal sealed class AutoTriggerHelper(INavigationMesh mesh, IArrivalActions mo
                 var angle = Random.Shared.NextSingle() * MathF.Tau;
                 var distance = MathF.Sqrt(Random.Shared.NextSingle()) * radius;
                 var point = anchor + new Vector3(MathF.Cos(angle), 0, MathF.Sin(angle)) * distance;
-                if (!StartTravel(plan.Centre with { Position = point }, frame, now, journey: true,
+                if (!StartTravel(plan.Centre with { Position = point, FateId = plan.FateId }, frame, now, journey: true,
                     arrivalRadius: 1, unknownHeight: false, endpointTolerance: .1f, relaxedArrival: false,
                     status: out var startStatus, groundFilter: InStandbyRange))
                 { Status = $"{label} · {startStatus}"; return; }
@@ -529,7 +531,9 @@ internal sealed class AutoTriggerHelper(INavigationMesh mesh, IArrivalActions mo
             if (finishPending && !Transferring && phase != Phase.Fight
                 && (plan.Mode != TriggerMode.Recorded || phase != Phase.Pull || frame.ActiveFates.Contains(plan.FateId)))
             { if (frame.InCombat) Fight(now); else { Advance(frame, now); return; } }
-            if (phase == Phase.Centre && !Transferring && cache.Count >= pullLimit && AutoTriggerRules.TriggerMapPoint(plan.FateId) == null)
+            if (phase == Phase.Centre && !Transferring && islandTravel?.HandlingPlatform != true
+                && (world.Territory != PagosCliffRoutes.Territory || PagosCliffRoutes.ForFate(plan.FateId) is not { } platform
+                    || platform.Contains(frame.Position)) && cache.Count >= pullLimit && AutoTriggerRules.TriggerMapPoint(plan.FateId) == null)
             {
                 StopTravel();
                 walking = false;

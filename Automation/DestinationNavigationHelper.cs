@@ -11,6 +11,8 @@ internal interface INavigationMesh
     Vector3? Ground(Vector3 position, bool unknownHeight);
     Task<List<Vector3>> FindPath(Vector3 from, Vector3 to, CancellationToken cancellation);
     bool? ClearCliffDrop(CliffDrop drop) => null;
+    bool? ClearCliffStep(Vector3 player, Vector3 target) => null;
+    bool IsCliffGrounded(Vector3 player) => false;
     void Move(List<Vector3> route);
     void Stop();
 }

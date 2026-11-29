@@ -177,6 +177,7 @@ internal sealed class FateMapTracker : IFateMapProvider, IDisposable
             nextUpdate = now.AddMilliseconds(500);
             var island = Islands.FirstOrDefault(i => i.Territory == client.TerritoryType);
             var observations = new List<FateObservation>();
+            var expired = ledger.PruneExpired(now);
             if (island != null && world.Item4 != 0 && objects.LocalPlayer != null
                 && !conditions[ConditionFlag.BetweenAreas] && !conditions[ConditionFlag.BetweenAreas51])
             {
@@ -190,7 +191,7 @@ internal sealed class FateMapTracker : IFateMapProvider, IDisposable
                         fate.State == FateState.Preparing ? FateActivity.Preparing
                             : fate.State == FateState.Running ? FateActivity.Running : FateActivity.Ended, MapProjection.WorldToMap(fate.Position, island)));
                 }
-                ledger.Observe(observations, now);
+                expired |= ledger.Observe(observations, now);
                 notifications.Observe(island.Territory, observations, now);
                 notifications.SendNext(now, (notification, settings) => FateChatSender.Send(island, notification, settings, chat));
                 if (roomId == 0 && now - enteredAt >= TimeSpan.FromSeconds(2))
@@ -214,6 +215,7 @@ internal sealed class FateMapTracker : IFateMapProvider, IDisposable
                 if (!historyCleared && lookup.TakeCompleted() is { } remote && remote.Scope == new CrowdScope(roomDataCenter, roomId, island.Territory))
                     ledger.Import(remote.Appearances, island.Territory, now);
             }
+            if (expired) SaveHistory(now);
             var elementals = ObserveElementals(island, now);
             snapshot = new(client.TerritoryType, island != null && objects.LocalPlayer is { } player ? MapProjection.WorldToMap(player.Position, island) : null,
                 ledger.Snapshot, error ?? (island == null ? "浏览模式：进岛后合并本地历史与众包记录。"

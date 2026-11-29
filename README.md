@@ -36,8 +36,8 @@ https://raw.githubusercontent.com/DocherPap/ULKHelper/main/repo.json
 - 等级同步，发送元灵旗标，发送当前位置求救。
 - 可选岛内喊话自动邀请、自动接受组队。
 - 可选进入恒冰前的闪袭指环检查。未来 3 个现实小时内有薄雾且随身携带或装备指环时取消进岛。
-- 可选靠近虚无冰雪龙 20 米时切换走路。
-- 可选进岛后快速检查元灵，巡查可用水晶附近并返回营地。
+- 可选距虚无冰雪龙碰撞体边缘 20 米内切换走路。
+- 进岛后在水晶附近点击“快速检查元灵”，巡查可用水晶附近并返回营地。
 - 紧急停止关闭本插件任务、自动移动和战斗控制。
 
 ## 物品统计
@@ -119,7 +119,7 @@ https://raw.githubusercontent.com/DocherPap/ULKHelper/main/repo.json
 
 ## Discord 远程进岛
 
-展开“常用功能 → Discord 远程进岛”，填写自己的 Discord 用户 ID 和 Bot Token，连接后私聊机器人发送“状态”。需本机 Python 与 discord.py，完整配置见 [Discord 使用说明](DiscordBridge/README.md)。
+展开“地图 / 自动化 → Discord 远程进岛配置”，填写自己的 Discord 用户 ID 和 Bot Token，连接后私聊机器人发送“状态”。需本机 Python 与 discord.py，完整配置见 [Discord 使用说明](DiscordBridge/README.md)。
 
 私聊发送「天气」查看四岛未来十二小时的特殊触发天气，发送「天气风」「天气冰」「天气火」「天气水」查看对应岛屿的完整天气和特殊触发时段。长回复自动分段。
 
@@ -131,6 +131,6 @@ https://raw.githubusercontent.com/DocherPap/ULKHelper/main/repo.json
 
 窗口、栏宽、筛选、通知模板、坐骑、路线和功能偏好保存在插件配置目录，更新时继续使用。任务运行状态不会在更新或重新登录后自动恢复。
 
-`/ulk stop` 停止本插件任务；`/ulk refreshplayers` 刷新岛民名单；`/ulk entrance` 前往本岛营地。
+输入 `/ulk help` 查看两级命令，或 `/ulk help nav` 查看某一分组。例如 `/ulk ui mini` 切换小窗、`/ulk nav camp` 回营地、`/ulk nav crystal` 水晶挂机、`/ulk fate eat` 吃旗标附近FATE、`/ulk follow target` 设当前目标为车头、`/ulk follow on` 开始跟车。`/ulk status` 查看任务状态，`/ulk stop` 停止本插件任务，`/ulk emergency` 紧急停止。旧 `refreshplayers`、`entrance`、`discord on/off` 写法继续兼容。完整说明见[命令表](docs/COMMANDS.md)。
 
 查看 [版本更新日志](CHANGELOG.md)。

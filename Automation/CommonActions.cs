@@ -12,12 +12,6 @@ using ULKHelper.Fates;
 
 namespace ULKHelper.Automation;
 
-internal enum CommonAction
-{
-    Entrance, Camp, Potion, Anemos, Pagos, Pyros, Hydatos, Emergency,
-    Coordinate, Fate, WaitForPull, NearestCrystal, Sync, Elemental, Rescue, BunnyTreasure, EatFate,
-}
-
 internal sealed partial class AutomationHelpers
 {
     private readonly CommonJourney commonJourney;
@@ -73,7 +67,7 @@ internal sealed partial class AutomationHelpers
         if (loading || !SafeState() || now < nextDragonCheck || objects.LocalPlayer is not { } player) return;
         nextDragonCheck = now.AddMilliseconds(100);
         var nearby = objects.OfType<IBattleNpc>().Any(npc => npc.NameId == PagosDragonNameId && !npc.IsDead
-            && Vector3.DistanceSquared(player.Position, npc.Position) <= PagosDragonWalkRange * PagosDragonWalkRange);
+            && ArrivalRules.HitboxEdgeDistance3D(player.Position, npc.Position, npc.HitboxRadius) <= PagosDragonWalkRange);
         if (nearby && !wasNearPagosDragon)
         {
             var control = Control.Instance();
@@ -161,6 +155,10 @@ internal sealed partial class AutomationHelpers
         if (!IsEureka(world.Territory)) { commonStatus = "请先进入优雷卡岛内。"; return; }
         switch (action)
         {
+            case CommonAction.ElementalSurvey:
+                if (conditions[ConditionFlag.InCombat]) { commonStatus = "请脱战后再检查元灵。"; return; }
+                StartElementalSurvey(world, player.Position, now);
+                break;
             case CommonAction.BunnyTreasure:
                 StartBunnyTreasure(world, now);
                 break;

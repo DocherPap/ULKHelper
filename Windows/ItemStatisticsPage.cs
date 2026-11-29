@@ -73,6 +73,8 @@ internal sealed class ItemStatisticsPage
 
     private void DrawFullLayout()
     {
+        // The row adds cell padding above and below the full-height child panes.
+        var paneHeight = Math.Max(1, ImGui.GetContentRegionAvail().Y - ImGui.GetStyle().CellPadding.Y * 2);
         // Initial weights; ImGui retains widths adjusted by dragging the column borders.
         LayoutSettings.RememberTable("##StatisticsLayoutWideMaterials");
         if (!ImGui.BeginTable("##StatisticsLayoutWideMaterials", 3,
@@ -84,18 +86,18 @@ internal sealed class ItemStatisticsPage
             ImGui.TableSetupColumn("材料统计", ImGuiTableColumnFlags.WidthStretch, 28);
             ImGui.TableNextRow();
             ImGui.TableSetColumnIndex(0);
-            DrawPane("##Options", () => DrawOptions());
+            DrawPane("##Options", () => DrawOptions(), paneHeight);
             ImGui.TableSetColumnIndex(1);
-            DrawPane("##Equipment", DrawEquipment);
+            DrawPane("##Equipment", DrawEquipment, paneHeight);
             ImGui.TableSetColumnIndex(2);
-            DrawPane("##Materials", () => DrawMaterials());
+            DrawPane("##Materials", () => DrawMaterials(), paneHeight);
         }
         finally { ImGui.EndTable(); }
     }
 
-    private static void DrawPane(string id, Action content)
+    private static void DrawPane(string id, Action content, float height = 0)
     {
-        var visible = ImGui.BeginChild(id, Vector2.Zero);
+        var visible = ImGui.BeginChild(id, new Vector2(0, height));
         try { if (visible) content(); }
         finally { ImGui.EndChild(); }
     }

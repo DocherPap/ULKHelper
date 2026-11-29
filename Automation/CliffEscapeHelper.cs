@@ -167,18 +167,39 @@ internal sealed class CliffEscapeHelper(INavigationMesh mesh, IArrivalActions mo
     private void Finish(string message) { Stop(message); Succeeded = true; }
     private void StopOwnMovement()
     {
-        if (issued.Count > 0 && NavigationRules.OwnsRoute(mesh.Route, issued)) mesh.Stop();
+        var ownRoute = issued;
         issued = [];
+        if (ownRoute.Count > 0 && NavigationRules.OwnsRoute(mesh.Route, ownRoute)) mesh.Stop();
     }
     public void Stop(string message = "已停止平台行程。")
     {
-        cancel?.Cancel(); cancel?.Dispose(); cancel = null;
-        if (path is { } pending) _ = pending.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-        path = null;
-        StopOwnMovement();
-        if (fighting) combat?.EndCrystalCombat(this);
-        fighting = false; dismounts = 0; nextDismount = default; fightAt = calmAt = landedAt = null;
+        // Invalidate the session before cancellation callbacks or optional providers can throw.
         Active = Succeeded = false; Status = message;
+        var cancellation = cancel; cancel = null;
+        var pending = path; path = null;
+        var releaseCombat = fighting;
+        fighting = false; dismounts = 0; nextDismount = default; fightAt = calmAt = landedAt = null;
+        var errors = new List<string>();
+        if (pending != null) _ = pending.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+        if (cancellation != null)
+        {
+            Cleanup(cancellation.Cancel, "取消平台查询失败：");
+            Cleanup(cancellation.Dispose, "释放平台查询失败：");
+        }
+        Cleanup(StopOwnMovement, "停止自有导航失败：");
+        if (releaseCombat)
+            Cleanup(() =>
+            {
+                // The combat adapter keeps its pending restore state and retries independently.
+                if (combat?.EndCrystalCombat(this) == false) errors.Add("战斗设置等待恢复。");
+            }, "释放崖边战斗控制失败：");
+        if (errors.Count > 0) Status = message + " " + string.Join(" ", errors);
+
+        void Cleanup(Action action, string failure)
+        {
+            try { action(); }
+            catch (Exception ex) { errors.Add(failure + ex.GetBaseException().Message); }
+        }
     }
     public void Dispose() => Stop();
 }

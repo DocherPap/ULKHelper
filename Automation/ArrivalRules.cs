@@ -8,7 +8,7 @@ internal sealed record ArrivalFate(ushort Id, int StartedAt, Vector3 Centre, flo
     ulong BossId = 0, bool BossAlive = true, bool BossTargetable = false, bool Synced = false, Vector3? BossPosition = null,
     int? FateLevel = null, int? PlayerLevel = null, float BossHitboxRadius = 0)
 {
-    public float WaitDistance => ArrivalRules.WaitDistance(25, FateLevel, PlayerLevel)
+    public float WaitDistance => (NeedsSync == true ? 15 : ArrivalRules.WaitDistance(25, FateLevel, PlayerLevel))
         + ArrivalRules.HitboxRadius(BossHitboxRadius);
 }
 internal sealed record ArrivalFrame(WorldContext World, Vector3 Player, bool Safe, bool Mounted, bool Casting, bool InCombat, ArrivalFate? Fate, byte? CombatRole = null);
@@ -17,6 +17,8 @@ internal sealed record PullDecision(bool Started, int Players, int Attackers, in
 internal static class ArrivalRules
 {
     public static float HitboxRadius(float radius) => float.IsFinite(radius) ? Math.Max(0, radius) : 0;
+    public static float HitboxEdgeDistance3D(Vector3 player, Vector3 centre, float radius) =>
+        Math.Max(0, Vector3.Distance(player, centre) - HitboxRadius(radius));
     // ClassJob.Role from the local game sheet: tank/melee=1/2, ranged/healer=3/4.
     // Distances are measured from the boss hitbox edge.
     public static (float Min, float Max, float Target)? CombatDistance(byte? role, float hitboxRadius)

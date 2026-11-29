@@ -8,6 +8,7 @@ internal sealed record FateRoomHistory(FateHistoryKey Key, FateHistoryEntry[] En
 internal sealed class FateHistoryCache(IReadOnlyList<IslandMap> islands)
 {
     private readonly Dictionary<FateHistoryKey, FateHistoryEntry[]> rooms = new();
+    public void Clear(FateHistoryKey key) => rooms.Remove(key);
     public static bool IsRecent(DateTimeOffset appeared, DateTimeOffset now) =>
         appeared <= now && appeared >= now.AddHours(-3);
 

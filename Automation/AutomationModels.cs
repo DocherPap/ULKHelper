@@ -15,6 +15,15 @@ internal sealed record DiscordSnapshot(bool Enabled, bool Active, ulong BotId, D
 
 internal interface IAutomationHelpers
 {
+    string CommonStatus => "请选择常用功能。";
+    bool AutoInvite => false;
+    bool AutoAccept => false;
+    bool CheckPagosRing => false;
+    bool WalkNearPagosDragon => false;
+    void RunCommon(CommonAction action, MapDestination? target = null) { }
+    void SetCommonParty(bool invite, bool enabled) { }
+    void SetCheckPagosRing(bool enabled) { }
+    void SetWalkNearPagosDragon(bool enabled) { }
     AutomationSnapshot Snapshot { get; }
     AutoTriggerSnapshot TriggerSnapshot => AutoTriggerSnapshot.Empty;
     bool BunnyAutomationActive => false;

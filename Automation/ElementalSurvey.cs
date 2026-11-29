@@ -9,47 +9,39 @@ internal sealed partial class AutomationHelpers
     private readonly IslandTravelHelper surveyTravel;
     private readonly HashSet<uint> surveyedCrystals = [];
     private readonly HashSet<Vector2> surveyedElementals = [];
-    private WorldContext lastSurveyWorld;
     private WorldContext? surveyWorld;
     private IslandCrystal? surveyCrystal;
     private DateTimeOffset surveyStarted, scanAt;
     private string surveyStatus = "";
-    private bool quickElementalSurvey, surveyReturning;
+    private bool surveyReturning;
     public IFateMapProvider? ElementalMaps { private get; set; }
-    public bool QuickElementalSurvey => quickElementalSurvey;
     private bool SurveyActive => surveyWorld.HasValue;
 
-    public void SetQuickElementalSurvey(bool enabled) => commands.Enqueue(() =>
+    private void StartElementalSurvey(WorldContext world, Vector3 player, DateTimeOffset now)
     {
-        quickElementalSurvey = enabled;
-        settings?.Put("common.quickElementalSurvey", enabled);
-        if (!enabled && SurveyActive) StopSurvey("已关闭快速检查元灵。");
-    });
+        var crystal = IslandCrystalRoutes.Nearest(world.Territory, player);
+        if (crystal == null || NavigationRules.Distance(player, crystal.Position) > 35)
+        { commonStatus = "请在本岛任一水晶附近点击快速检查元灵。"; return; }
+        surveyWorld = world;
+        surveyStarted = now;
+        surveyCrystal = crystal;
+        surveyReturning = false;
+        scanAt = now.AddSeconds(2);
+        surveyedCrystals.Clear();
+        surveyedElementals.Clear();
+        surveyStatus = "正在检查当前水晶附近的元灵。";
+    }
 
     private void TickSurvey(WorldContext world, bool loading, DateTimeOffset now)
     {
         if (!client.IsLoggedIn)
         {
-            lastSurveyWorld = default;
             if (SurveyActive) StopSurvey("角色已离线，元灵巡查已停止。");
             return;
         }
         if (!loading && world.Territory != 0 && world.Map != 0 && world.PlayerId != 0)
         {
             if (SurveyActive && world != surveyWorld) StopSurvey("已离开原副本，元灵巡查已停止。");
-            if (!SurveyActive && quickElementalSurvey && world.PlayerId == lastSurveyWorld.PlayerId
-                && lastSurveyWorld.Territory != 0 && lastSurveyWorld.Territory != world.Territory
-                && IslandCrystalRoutes.Entrance(world.Territory) is { } entrance)
-            {
-                surveyWorld = world;
-                surveyStarted = now;
-                surveyCrystal = entrance;
-                scanAt = now.AddSeconds(2);
-                surveyedCrystals.Clear();
-                surveyedElementals.Clear();
-                surveyStatus = "正在检查营地水晶附近的元灵。";
-            }
-            lastSurveyWorld = world;
         }
         if (!SurveyActive) return;
         if (now - surveyStarted >= TimeSpan.FromMinutes(surveyReturning ? 5 : 3))

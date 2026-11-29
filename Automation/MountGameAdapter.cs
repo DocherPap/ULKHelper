@@ -15,7 +15,7 @@ internal sealed class MountGameAdapter(IObjectTable objects, IDataManager data) 
         Owned = state == null ? [] : data.GetExcelSheet<Lumina.Excel.Sheets.Mount>()!
             .Where(m => m.ModelChara.RowId != 0 && state->IsMountUnlocked(m.RowId))
             .Select(m => new OwnedMount(m.RowId, m.Singular.ExtractText(), m.IsImmobile)).OrderBy(m => m.Name).ToArray();
-        if (!Owned.Any(m => m.Id == Selected && !m.Immobile)) Selected = Owned.FirstOrDefault(m => !m.Immobile)?.Id ?? 0;
+        if (!Owned.Any(m => m.Id == Selected && !m.Immobile)) Selected = OwnedMount.Default(Owned);
     }
     public bool EnsureTravelMount(uint preferred = 0, bool refresh = false)
     {

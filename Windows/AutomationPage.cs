@@ -7,6 +7,11 @@ namespace ULKHelper.Windows;
 internal sealed class AutomationPage(IAutomationHelpers helpers, FateMapPage? map = null)
 {
     private string filter = "";
+    private readonly DiscordSettingsPage discord = new(helpers);
+    public void DrawDiscordSettings()
+    {
+        if (ImGui.CollapsingHeader("Discord 远程进岛配置")) discord.Draw();
+    }
     public void Load(SettingsStore settings) => filter = settings.Get("automation.playerFilter", "");
     public void Save(SettingsStore settings) => settings.Put("automation.playerFilter", filter);
 
@@ -15,13 +20,13 @@ internal sealed class AutomationPage(IAutomationHelpers helpers, FateMapPage? ma
         var build = typeof(AutomationPage).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
             .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion;
         ImGui.TextDisabled("构建：" + build);
-        if (map == null) ImGui.TextDisabled("地图数据尚未就绪。");
+        if (map == null) { ImGui.TextDisabled("地图数据尚未就绪。"); DrawDiscordSettings(); }
         else map.Draw(this);
     }
     public void DrawCompact()
     {
         if (map != null) map.DrawCompactAutomation(this);
-        else DrawFollow(helpers.Snapshot);
+        else { DrawFollow(helpers.Snapshot); DrawDiscordSettings(); }
     }
 
     public void DrawFollow(AutomationSnapshot state)
@@ -58,6 +63,7 @@ internal sealed class AutomationPage(IAutomationHelpers helpers, FateMapPage? ma
         ImGui.EndDisabled();
         ImGui.SameLine();
         if (ImGui.SmallButton("当前目标设为车头")) helpers.SelectCurrentTargetAsLeader();
+        CommonControls.DrawMount(helpers, compact: true);
         ImGui.TextUnformatted(state.ListenerStatus);
         if (ImGui.IsItemHovered()) ImGui.SetTooltip(state.ListenerStatus);
     }

@@ -36,6 +36,8 @@ internal sealed class FateMapTracker : IFateMapProvider, IDisposable
     private DateTimeOffset enteredAt, candidateSince;
     private uint roomCandidate, roomId, roomDataCenter;
     private int loadedHistoryCount;
+    private bool historyCleared;
+    public event Action<uint>? RecordsCleared;
     private (uint Territory, uint Map, uint Instance, ulong Player) session;
     private DateTimeOffset nextUpdate, nextError;
     private volatile FateMapSnapshot snapshot = new(0, null, new Dictionary<ushort, FateRecord>(), "尚未进入优雷卡。");
@@ -100,6 +102,24 @@ internal sealed class FateMapTracker : IFateMapProvider, IDisposable
             ledger.Record(id, minutesAgo, DateTimeOffset.UtcNow);
     });
     public void ClearRecord(ushort id) => commands.Enqueue(() => ledger.Clear(id));
+    public void ClearRecords(uint territory)
+    {
+        var entry = snapshot.EntryStartedAt;
+        commands.Enqueue(() =>
+        {
+            if (entry != enteredAt || territory != client.TerritoryType
+                || !Islands.Any(i => i.Territory == territory) || session.Player == 0) return;
+            var now = DateTimeOffset.UtcNow;
+            historyCleared = true;
+            ledger.Reset(now);
+            notifications.Reset();
+            lookup.SuppressForEntry();
+            if (roomId != 0) history.Clear(new(roomId, territory, roomDataCenter));
+            loadedHistoryCount = 0;
+            SaveHistory(now);
+            RecordsCleared?.Invoke(territory);
+        });
+    }
     public void ConfigureNotifications(FateNotificationSettings value)
     {
         value = value.ChangeFrom(requestedNotifications);
@@ -146,6 +166,7 @@ internal sealed class FateMapTracker : IFateMapProvider, IDisposable
                 notifications.Reset();
                 lookup.Reset(); enteredAt = now; roomId = roomCandidate = roomDataCenter = 0; candidateSince = now;
                 loadedHistoryCount = 0;
+                historyCleared = false;
                 while (commands.TryDequeue(out _)) { }
             }
             ObserveParty(world.Item4);
@@ -181,19 +202,22 @@ internal sealed class FateMapTracker : IFateMapProvider, IDisposable
                     {
                         roomId = candidate;
                         roomDataCenter = dc;
-                        var cached = history.Read(new(roomId, island.Territory, roomDataCenter), now);
+                        var historyKey = new FateHistoryKey(roomId, island.Territory, roomDataCenter);
+                        if (historyCleared) { history.Clear(historyKey); SaveHistory(now); }
+                        IReadOnlyList<FateHistoryEntry> cached = historyCleared ? [] : history.Read(historyKey, now);
                         loadedHistoryCount = cached.Count;
                         ledger.Import(cached, island.Territory, now);
                         ConfirmElementalInstance(island.Territory);
                     }
                 }
-                if (roomId != 0 && !lookup.Attempted) lookup.Start(new(roomDataCenter, roomId, island.Territory), now);
-                if (lookup.TakeCompleted() is { } remote && remote.Scope == new CrowdScope(roomDataCenter, roomId, island.Territory))
+                if (!historyCleared && roomId != 0 && !lookup.Attempted) lookup.Start(new(roomDataCenter, roomId, island.Territory), now);
+                if (!historyCleared && lookup.TakeCompleted() is { } remote && remote.Scope == new CrowdScope(roomDataCenter, roomId, island.Territory))
                     ledger.Import(remote.Appearances, island.Territory, now);
             }
             var elementals = ObserveElementals(island, now);
             snapshot = new(client.TerritoryType, island != null && objects.LocalPlayer is { } player ? MapProjection.WorldToMap(player.Position, island) : null,
-                ledger.Snapshot, error ?? (island == null ? "浏览模式：进岛后合并本地历史与众包记录。" : "本岛 FATE 观测与近 3 小时历史 · 每 0.5 秒刷新"),
+                ledger.Snapshot, error ?? (island == null ? "浏览模式：进岛后合并本地历史与众包记录。"
+                    : historyCleared ? "已清除本轮历史，按新岛观测；当前活动FATE仍按实况显示。" : "本岛 FATE 观测与近 3 小时历史 · 每 0.5 秒刷新"),
                 roomId, island == null ? null : roomId == 0 ? roomReader.Status : $"本地历史 {loadedHistoryCount} 条 · {lookup.Status}", notifications.Settings, notifications.Status,
                 elementals, island == null ? null : enteredAt);
         }

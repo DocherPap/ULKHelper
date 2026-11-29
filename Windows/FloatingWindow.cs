@@ -47,17 +47,13 @@ internal sealed class FloatingWindow : Window
         DisableFadeInFadeOut = true;
     }
 
-    public void DrawSettings()
+    public void DrawSettings(bool compact = false)
     {
-        var changed = ImGui.Button("切换至悬浮窗");
-        if (changed) { IsOpen = true; showCompact(); }
-        ImGui.SameLine();
-        changed |= ImGui.Checkbox("锁定大小", ref sizeLocked);
-        ImGui.SameLine();
-        changed |= ImGui.Checkbox("鼠标穿透", ref clickThrough);
-        ImGui.SameLine();
-        ImGui.SetNextItemWidth(150);
-        changed |= ImGui.SliderInt("透明度", ref transparency, 0, 85, "%d%%");
+        var changed = FloatingSettingsControls.Draw(compact, ref sizeLocked, ref clickThrough, ref transparency, () =>
+        {
+            if (compact) { expand(tab); IsOpen = false; }
+            else { IsOpen = true; showCompact(); }
+        });
         if (changed) SavePreferences();
     }
 
@@ -81,7 +77,7 @@ internal sealed class FloatingWindow : Window
         {
             try
             {
-                DrawTab("常用功能", 0, () => common.Draw(compact: true));
+                DrawTab("常用功能", 0, () => common.Draw(compact: true, drawWindowSettings: () => DrawSettings(compact: true)), allowScrolling: true);
                 DrawTab("物品统计", 1, statistics.DrawCompact, allowScrolling: true);
                 DrawTab("天气预报", 2, () => weather.Draw(compact: true, readOnly: clickThrough));
                 DrawTab("地图", 3, map.DrawCompact);

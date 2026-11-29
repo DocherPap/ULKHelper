@@ -1,11 +1,11 @@
 # Discord 远程进岛
 
-在 `main` 正式构建启用。Discord 机器人通过 Gateway 接收指定账号的私聊，桥接脚本与游戏在同一 Windows 用户下运行，通过仅当前用户可访问的命名管道通信。插件加载时默认关闭，在「常用功能 → Discord 远程进岛」点击「开启 Discord 接入」，也可输入 `/ulk discord on`。 `/ulk discord off` 会关闭接入并停止正在运行的 Discord 任务。
+在 `main` 正式构建启用。Discord 机器人通过 Gateway 接收指定账号的私聊，桥接脚本与游戏在同一 Windows 用户下运行，通过仅当前用户可访问的命名管道通信。插件加载时默认关闭，在「地图 / 自动化 → Discord 远程进岛配置」点击「开启 Discord 接入」，也可输入 `/ulk discord on`。 `/ulk discord off` 会关闭接入并停止正在运行的 Discord 任务。
 
 ## 从常用功能连接
 
 1. 在 Discord Developer Portal 创建应用，从 Bot 页面获取 Token。在 Discord 客户端开启开发者模式，复制自己的用户 ID。让自己的账号和 Bot 共处一个允许私聊的 Discord 服务器。
-2. 加载带桥接脚本的 插件 DLL。打开「常用功能 → Discord 远程进岛」，填入用户 ID 和 Bot Token，点「连接 Discord Bot」。输入框提交后清空。桥接启动时，用户 ID 和 Token 一起用当前 Windows 用户的 DPAPI 加密，保存到插件配置目录的 discord-credentials.dat。下次两个输入框留空即可连接；「清除已保存凭据」删除本机文件，已连接的桥接仍可通过「关闭 Discord 接入」停止。
+2. 加载带桥接脚本的 插件 DLL。打开「地图 / 自动化 → Discord 远程进岛配置」，填入用户 ID 和 Bot Token，点「连接 Discord Bot」。输入框提交后清空。桥接启动时，用户 ID 和 Token 一起用当前 Windows 用户的 DPAPI 加密，保存到插件配置目录的 discord-credentials.dat。下次两个输入框留空即可连接；「清除已保存凭据」删除本机文件，已连接的桥接仍可通过「关闭 Discord 接入」停止。
 3. 看到 Bot ID 后，私聊该机器人发送「状态」。关闭接入或卸载插件会关闭常用功能启动的桥接进程。若已用命令行启动了同一个 Bot，请先结束那个桥接进程。
 
 构建输出会随 DLL 生成 bridge.py。默认使用 py 与其已安装的 discord.py。可在 DLL 旁放置本机专用的 discord-python.txt，第一行指定 Python 可执行文件路径，第二行可指定依赖目录。该文件只存运行环境路径。

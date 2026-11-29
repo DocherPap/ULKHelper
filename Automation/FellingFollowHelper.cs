@@ -24,7 +24,7 @@ internal interface IFellingCombat
 internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigationMesh mesh, IArrivalActions mounts, IFellingCombat combat) : IDisposable
 {
     private readonly DestinationNavigationHelper approach = new(mesh);
-    private enum Phase { Waiting, Travel, BossTravel, UnspawnedTravel, UnspawnedWait, LeaderWait, WaitApproach, Prepare, Engage, Fight, Remount, ReturnCamp, ParkDelay, Park, Standby, Retry }
+    private enum Phase { Waiting, Travel, BossTravel, UnspawnedTravel, UnspawnedWait, LeaderWait, CoordinateWait, WaitApproach, Prepare, Engage, Fight, Remount, ReturnCamp, Park, Standby, Retry }
     private Phase phase;
     private WorldContext context;
     private MapDestination? pending, goal, last;
@@ -37,23 +37,29 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
     private bool repeat, initialSearch, eatAvailable;
     private bool navigationOnly, navigationMount, navigationCrystals;
     private bool bossApproached;
+    private Vector3? waitingBoss;
+    private float waitingDistance;
+    private bool? waitingSync;
+    private DateTimeOffset nextWaitAdjustment;
     private string? lastAction;
     private IslandCrystal? standbyCrystal;
     private bool parkStarted;
+    private bool coordinateWaitReached;
     private Vector3? standbyAnchor;
     private DateTimeOffset retryAt;
     private int retryCount;
     private MapDestination? retryGoal;
     private string? retryReason;
     private bool leaderHold, userPaused;
-    private Vector3? leaderWaitPosition;
-    private DateTimeOffset leaderWaitAttemptAt;
+    private DateTimeOffset leaderWaitResumeAt;
     private DateTimeOffset leaderWaitRetryAt;
     private bool leaderReplanning;
     private DateTimeOffset? leaderMissingSince;
     private DateTimeOffset idleUntil;
     private Phase resumePhase;
     private string pauseReason = "";
+    private bool WaitingForFate(Phase current) => !navigationOnly && encounter != null
+        && current is Phase.Travel or Phase.BossTravel or Phase.WaitApproach or Phase.Prepare;
     public void WaitForLeader()
     {
         if (!Following) return;
@@ -159,11 +165,25 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
         phase = Phase.WaitApproach;
         if (ArrivalRules.IsPulled(fate).Started)
         {
+            pulled = true;
             phase = Phase.Prepare;
             Status = "已检测到开怪，准备接管战斗。";
             return true;
         }
+        if (fate.NeedsSync == null)
+        {
+            bossApproached = false; phase = Phase.Prepare;
+            Status = "等待确认同步需求，再选择开怪前站位。";
+            return true;
+        }
         var distance = fate.WaitDistance;
+        if (fate.NeedsSync == true && NavigationRules.Distance(player, boss) <= distance + 2 && Math.Abs(player.Y - boss.Y) <= 5)
+        {
+            phase = Phase.Prepare;
+            Status = "需要同步，已在15米等待范围内，保持当前位置。";
+            return true;
+        }
+        CaptureWaitingPosition(fate, boss, now);
         var standOff = ArrivalRules.Position(player, boss, distance);
         approach.Start(destination with { Position = standOff }, world, player, [], now, false, unknownHeight: false,
             groundFilter: point => NavigationRules.Distance(point, boss) >= distance - 1);
@@ -181,7 +201,8 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
             if (frame.World != context || !frame.Safe && !temporaryBusy && !(Transferring && transferScreen)) { Stop("角色状态或地图变化，跟随已停止。"); return; }
             if (now - sessionAt >= TimeSpan.FromHours(2)) { Stop("本次跟随达到2小时上限。"); return; }
             var externalNavigation = repeat && !travel.Active && !approach.Active && !leaderReplanning && (mesh.Busy || mesh.Route.Count > 0);
-            if (repeat && !Transferring && (userMoving || temporaryBusy || externalNavigation || frame.InCombat && !frame.Mounted && !travel.HandlingCliff && phase is not (Phase.Fight or Phase.Engage or Phase.Remount)))
+            if (repeat && !Transferring && (userMoving || temporaryBusy || externalNavigation || frame.InCombat && !frame.Mounted
+                && !travel.HandlingCliff && !WaitingForFate(phase) && phase is not (Phase.Fight or Phase.Engage or Phase.Remount)))
             {
                 if (!userPaused)
                 {
@@ -194,7 +215,8 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
             }
             if (userPaused)
             {
-                var manualCombat = frame.InCombat && !frame.Mounted && resumePhase is not (Phase.Fight or Phase.Engage);
+                var manualCombat = frame.InCombat && !frame.Mounted && !WaitingForFate(resumePhase)
+                    && resumePhase is not (Phase.Fight or Phase.Engage);
                 if (manualCombat || frame.Casting) idleUntil = now.AddSeconds(2);
                 if (userMoving || temporaryBusy || externalNavigation || manualCombat || frame.Casting || now < idleUntil)
                 { Status = $"跟车暂停：{pauseReason}；空闲2秒后继续。"; return; }
@@ -221,7 +243,7 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
                 && phase is not (Phase.Remount or Phase.Fight or Phase.Engage or Phase.LeaderWait))
             {
                 travel.Stop(); approach.Stop(); goal = last = null; goalFate = null; encounter = null;
-                leaderWaitPosition = null; phase = Phase.LeaderWait;
+                leaderWaitResumeAt = default; phase = Phase.LeaderWait;
             }
             if (initialSearch && (!frame.InCombat || frame.Mounted) && !frame.Casting)
             {
@@ -236,7 +258,7 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
             }
             if (pending != null && (navigationOnly || !frame.InCombat || frame.Mounted) && !Transferring
                 && phase is Phase.Waiting or Phase.Travel or Phase.BossTravel or Phase.UnspawnedTravel or Phase.UnspawnedWait
-                    or Phase.WaitApproach or Phase.Prepare or Phase.ParkDelay or Phase.Park or Phase.Standby or Phase.LeaderWait)
+                    or Phase.WaitApproach or Phase.Prepare or Phase.CoordinateWait or Phase.Park or Phase.Standby or Phase.LeaderWait)
             {
                 if (!navigationOnly)
                 {
@@ -287,12 +309,25 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
                 observation = new(null);
                 if (!travel.Active) { RetryFollowing(travel.Status, now); return; }
             }
-            if (phase == Phase.ParkDelay)
+            if (!navigationOnly && !Transferring && observation.Fate is { } opening
+                && encounter is { } expected && opening.Id == expected.Id
+                && (expected.Start <= 0 || opening.StartedAt <= 0 || opening.StartedAt == expected.Start)
+                && (phase is Phase.BossTravel or Phase.WaitApproach || phase == Phase.Travel && opening.BossPosition != null)
+                && ArrivalRules.IsPulled(opening).Started)
             {
-                if ((!frame.InCombat || frame.Mounted) && now - phaseAt >= TimeSpan.FromSeconds(3)) Park(frame.Player, now);
-                else Status = "等待新坐标，3秒后前往最近水晶。";
-                return;
+                // Cancel the waiting route before ticking it: it may point away from an already engaged boss.
+                travel.Stop(); approach.Stop(); pulled = bossApproached = true;
+                phase = Phase.Prepare; phaseAt = nextAction = now; attempts = 0;
             }
+            if (!navigationOnly && (phase is Phase.BossTravel or Phase.WaitApproach)
+                && observation.Fate is { BossPosition: { } currentBoss } currentWait && now >= nextWaitAdjustment
+                && (currentWait.NeedsSync != waitingSync || currentWait.NeedsSync == false
+                    && (waitingBoss is not { } previousBoss || NavigationRules.Distance(previousBoss, currentBoss) > 2
+                        || Math.Abs(waitingDistance - currentWait.WaitDistance) > .5f)))
+            {
+                travel.Stop(); approach.Stop(); bossApproached = false; phase = Phase.Prepare;
+            }
+            if (phase == Phase.CoordinateWait) { TickCoordinateWait(frame, fates, now); return; }
             if (phase == Phase.ReturnCamp)
             {
                 travel.Tick(frame.World, frame.Player, frame.Safe, transferScreen, frame.Mounted, frame.Casting, [], now, frame.InCombat);
@@ -358,7 +393,7 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
                     && (!repeat && !navigationOnly || NavigationRules.Distance(frame.Player, goal!.Position) <= Math.Max(50, nearby.WaitDistance + 20)))
                 {
                     if (!navigationOnly) WaitAtLoadedBoss(frame, nearby, boss, now);
-                    else ApproachBoss(frame, boss, nearby.WaitDistance, now);
+                    else ApproachBoss(frame with { Fate = nearby }, boss, nearby.WaitDistance, now);
                     return;
                 }
                 var activeFate = navigationOnly && goalFate is { } id ? LiveFate(id, fates) : null;
@@ -371,7 +406,9 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
                 if (encounter == null)
                 {
                     if (!repeat) { Stop("已到达车头坐标。"); return; }
-                    BeginParkDelay(now);
+                    coordinateWaitReached = false;
+                    phase = Phase.CoordinateWait; phaseAt = nextAction = now;
+                    TickCoordinateWait(frame, fates, now);
                     return;
                 }
                 phase = Phase.Prepare; phaseAt = nextAction = now; attempts = 0;
@@ -400,7 +437,7 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
                     if (!repeat) { Stop("本次战斗已结束并上坐骑。"); return; }
                     if (leaderHold) { phase = Phase.Waiting; return; }
                     goal = null; goalFate = null; encounter = null;
-                    leaderWaitPosition = null;
+                    leaderWaitResumeAt = default;
                     leaderMissingSince = null;
                     phase = pending != null ? Phase.Waiting : Phase.LeaderWait;
                     return;
@@ -409,12 +446,8 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
             }
             if (observation.Ended && encounter != null) { Finish(now); RemountImmediately(frame, now); return; }
             var fate = observation.Fate;
-            if (phase == Phase.Prepare && !bossApproached && fate?.BossPosition is { } loadedBoss
-                && !pulled && !ArrivalRules.IsPulled(fate).Started)
-            {
-                ApproachBoss(frame, loadedBoss, fate.WaitDistance, now);
-                return;
-            }
+            if (phase == Phase.Prepare && fate != null && !pulled && !ArrivalRules.IsPulled(fate).Started
+                && AdjustWaitingPosition(frame, fate, now)) return;
             if (phase == Phase.Prepare && frame.Mounted && !frame.Casting)
             {
                 if (fate != null && (pulled || ArrivalRules.IsPulled(fate).Started) && fate.BossId != 0 && fate.BossTargetable)
@@ -583,6 +616,7 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
         if (navigationOnly && NavigationRules.Distance(frame.Player, boss) <= distance && Math.Abs(frame.Player.Y - boss.Y) <= 5)
         { Stop($"已在 FATE 头目 {distance:0} 米内。"); return; }
         bossApproached = true;
+        if (!navigationOnly && frame.Fate is { } waiting) CaptureWaitingPosition(waiting, boss, now);
         phase = Phase.WaitApproach;
         phaseAt = now;
         approach.Start(goal! with { Position = ArrivalRules.Position(frame.Player, boss, distance) },
@@ -599,11 +633,32 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
     private void WaitAtLoadedBoss(ArrivalFrame frame, ArrivalFate fate, Vector3 boss, DateTimeOffset now)
     {
         var started = ArrivalRules.IsPulled(fate).Started;
-        if (!frame.InCombat && ((!frame.Mounted && !started)
+        if (started)
+        {
+            travel.Stop(); approach.Stop(); pulled = bossApproached = true;
+            phase = Phase.Prepare; phaseAt = nextAction = now; attempts = 0;
+            Status = "已检测到开怪，取消等待站位并准备接管战斗。";
+            return;
+        }
+        if (fate.NeedsSync == null)
+        {
+            travel.Stop(); approach.Stop(); bossApproached = false; phase = Phase.Prepare;
+            Status = "等待确认同步需求，再选择开怪前站位。";
+            return;
+        }
+        if (fate.NeedsSync == true && NavigationRules.Distance(frame.Player, boss) <= fate.WaitDistance + 2
+            && Math.Abs(frame.Player.Y - boss.Y) <= 5)
+        {
+            travel.Stop(); approach.Stop(); bossApproached = true; phase = Phase.Prepare;
+            Status = "需要同步，已在15米等待范围内，保持当前位置。";
+            return;
+        }
+        if (!frame.InCombat && (!frame.Mounted
             || NavigationRules.Distance(frame.Player, boss) > fate.WaitDistance + 3))
         {
             travel.Stop(); approach.Stop();
             var distance = fate.WaitDistance;
+            CaptureWaitingPosition(fate, boss, now);
             travel.Start(goal! with { Position = ArrivalRules.Position(frame.Player, boss, distance) },
                 context, frame.Player, [], now, summonMount: true, waitWithoutFate: false, unknownHeight: false,
                 preferCrystals: true, groundFilter: p => NavigationRules.Distance(p, boss) >= distance - 1);
@@ -612,26 +667,69 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
             Status = "已加载头目，使用共用坐骑行程前往等待位置。";
             return;
         }
-        if (navigationOnly || !started)
+        ApproachBoss(frame with { Fate = fate }, boss, fate.WaitDistance, now);
+    }
+    private void CaptureWaitingPosition(ArrivalFate fate, Vector3 boss, DateTimeOffset now)
+    {
+        waitingBoss = boss; waitingDistance = fate.WaitDistance; waitingSync = fate.NeedsSync;
+        nextWaitAdjustment = now.AddSeconds(2);
+    }
+    private bool AdjustWaitingPosition(ArrivalFrame frame, ArrivalFate fate, DateTimeOffset now)
+    {
+        if (fate.NeedsSync == null)
+        { Status = "等待确认同步需求，再选择开怪前站位。"; return true; }
+        if (fate.BossPosition is not { } boss || frame.Casting) return false;
+        if (bossApproached && (fate.NeedsSync == true || now < nextWaitAdjustment)) return false;
+        var distance = NavigationRules.Distance(frame.Player, boss);
+        if ((fate.NeedsSync == true ? distance <= fate.WaitDistance + 2 : Math.Abs(distance - fate.WaitDistance) <= 2)
+            && Math.Abs(frame.Player.Y - boss.Y) <= 5)
+        { bossApproached = true; return false; }
+        // Sync-required waiting is positioned once. Unsynced waiting follows the level-based ring.
+        ApproachBoss(frame with { Fate = fate }, boss, fate.WaitDistance, now);
+        return true;
+    }
+    private static Vector3 RandomWaitingPoint(Vector3 centre)
+    {
+        var angle = Random.Shared.NextSingle() * MathF.Tau;
+        var radius = MathF.Sqrt(Random.Shared.NextSingle()) * 10;
+        return centre + new Vector3(MathF.Cos(angle), 0, MathF.Sin(angle)) * radius;
+    }
+    private void TickCoordinateWait(ArrivalFrame frame, IReadOnlyList<FateEntry> fates, DateTimeOffset now)
+    {
+        if (FreshFate(goal!, fates) is { } spawned)
         {
-            ApproachBoss(frame, boss, fate.WaitDistance, now);
+            approach.Stop();
+            if (mesh.Busy) { Status = "坐标附近 FATE 已刷新，等待挂机路线释放。"; return; }
+            goalFate = spawned.Id;
+            BeginFateTravel(frame, spawned, now);
+            if (!travel.Active) RetryFollowing(travel.Status, now);
             return;
         }
-        travel.Stop(); approach.Stop();
-        bossApproached = true;
-        phase = Phase.Prepare;
-        phaseAt = nextAction = now;
-        attempts = 0;
-        Status = "已检测到开怪，准备接管战斗。";
-    }
-    private void BeginParkDelay(DateTimeOffset now)
-    {
-        goal = null;
-        goalFate = null;
-        encounter = null;
-        phase = Phase.ParkDelay;
-        phaseAt = now;
-        Status = "等待新坐标，3秒后前往最近水晶。";
+        if (coordinateWaitReached)
+        {
+            if (NavigationRules.Distance(frame.Player, goal!.Position) <= 10)
+            { Status = "已在车头坐标10米内挂机，等待FATE或新坐标。"; return; }
+            coordinateWaitReached = false; phaseAt = nextAction = now;
+        }
+        if (now - phaseAt >= TimeSpan.FromMinutes(5)) { Stop("前往车头坐标附近挂机点超时。"); return; }
+        if (approach.Active)
+        {
+            approach.Tick(context, frame.Player, frame.Safe, [], now);
+            if (approach.Active) { Status = "正在前往车头坐标10米内的随机挂机点。"; return; }
+            coordinateWaitReached = approach.TakeArrival() != null;
+            if (coordinateWaitReached) Status = "已在车头坐标10米内挂机，等待FATE或新坐标。";
+            else { nextAction = now.AddSeconds(5); Status = "坐标附近挂机路径未完成，5秒后重试。"; }
+            return;
+        }
+        if (frame.Casting || now < nextAction || mesh.Busy || mesh.Route.Count > 0) return;
+        if (!frame.Mounted) { Act(mounts.Mount, "召唤所选坐骑", now); return; }
+        // The trip to the flag has already resolved its unknown height. Keep the same floor.
+        var centre = goal!.Position with { Y = frame.Player.Y };
+        approach.Start(goal with { Position = RandomWaitingPoint(centre) }, context, frame.Player, [], now,
+            waitWithoutFate: false, arrivalRadius: .5f, unknownHeight: false, verifiedEndpointTolerance: .5f,
+            groundFilter: p => NavigationRules.Distance(p, centre) <= 10 && Math.Abs(p.Y - centre.Y) <= 3);
+        if (approach.Active) Status = "正在寻找车头坐标10米内的可达随机挂机点。";
+        else { nextAction = now.AddSeconds(5); Status = "坐标10米内暂无可达挂机点，5秒后重试。"; }
     }
     private void ContinueEating(ArrivalFrame frame, IReadOnlyList<FateEntry> fates, DateTimeOffset now)
     {
@@ -663,9 +761,16 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
             if (!travel.Active) RetryFollowing(travel.Status, now);
             return;
         }
+        // Finish the trip to the captured coordinate even if the leader moves or unloads.
+        if (approach.Active)
+        {
+            TickLeaderApproach(frame, now);
+            return;
+        }
+        if (now < leaderWaitResumeAt)
+        { Status = "已靠近车头，原地等待5秒后再检查位置。"; return; }
         if (leaderPosition is not { } leader || !NavigationRules.Finite(leader))
         {
-            approach.Stop(); leaderWaitPosition = null;
             if (leaderHold)
             {
                 leaderMissingSince = null;
@@ -686,28 +791,32 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
             return;
         }
         leaderMissingSince = null;
+        if (NavigationRules.Distance(frame.Player, leader) <= 10 && Math.Abs(frame.Player.Y - leader.Y) <= 3)
+        { Status = "已靠近车头（10米内），原地等待刷新或新坐标。"; return; }
         if (frame.InCombat && !frame.Mounted || frame.Casting) return;
         if (!frame.Mounted) { Act(mounts.Mount, "召唤所选坐骑", now); return; }
-        if (NavigationRules.Distance(frame.Player, leader) <= 7 && Math.Abs(frame.Player.Y - leader.Y) <= 3)
-        { approach.Stop(); leaderReplanning = mesh.Busy; Status = "已靠近车头，等待刷新或新坐标。"; return; }
-        if (approach.Active && leaderWaitPosition is { } previous
-            && NavigationRules.Distance(previous, leader) > 5 && now - leaderWaitAttemptAt >= TimeSpan.FromSeconds(2))
-        { approach.Stop(); leaderReplanning = true; }
-        if (!approach.Active)
-        {
-            if (now < leaderWaitRetryAt || mesh.Busy || mesh.Route.Count > 0) return;
-            if (!combat.PrepareTravel()) { Stop(combat.Error ?? "无法调整靠近车头时的AI移动。"); return; }
-            leaderWaitPosition = leader; leaderWaitAttemptAt = now;
-            approach.Start(new(context.Territory, context.Map, ArrivalRules.Position(frame.Player, leader, 5), "车头等待位置"),
-                context, frame.Player, [], now, false, arrivalRadius: 1, unknownHeight: false,
-                groundFilter: p => NavigationRules.Distance(p, leader) <= 7 && Math.Abs(p.Y - leader.Y) <= 3);
-            if (!approach.Active) { leaderWaitRetryAt = now.AddSeconds(5); Status = "等待刷新：暂时无法靠近车头，稍后重试。"; return; }
-            leaderWaitRetryAt = default;
-            leaderReplanning = false;
-        }
+        if (now < leaderWaitRetryAt || mesh.Busy || mesh.Route.Count > 0) return;
+        if (!combat.PrepareTravel()) { Stop(combat.Error ?? "无法调整靠近车头时的AI移动。"); return; }
+        var point = RandomWaitingPoint(leader);
+        // Direct walking only; the endpoint helper verifies ground and a complete path inside the circle.
+        approach.Start(new(context.Territory, context.Map, point, "车头10米内随机等待点"),
+            context, frame.Player, [], now, false, arrivalRadius: .5f, unknownHeight: false,
+            verifiedEndpointTolerance: .5f,
+            groundFilter: p => NavigationRules.Distance(p, leader) <= 10 && Math.Abs(p.Y - leader.Y) <= 3);
+        if (!approach.Active) { leaderWaitRetryAt = now.AddSeconds(5); Status = "等待刷新：暂时无法靠近车头，稍后重试。"; return; }
+        leaderWaitRetryAt = default;
+        leaderReplanning = false;
+        TickLeaderApproach(frame, now);
+    }
+    private void TickLeaderApproach(ArrivalFrame frame, DateTimeOffset now)
+    {
         approach.Tick(context, frame.Player, frame.Safe, [], now);
-        if (!approach.Active && approach.TakeArrival() == null) leaderWaitRetryAt = now.AddSeconds(5);
-        Status = approach.Active ? "等待刷新：正在靠近车头。" : "等待刷新：等待车头位置更新。";
+        if (approach.Active) { Status = "等待刷新：正在前往车头10米内的随机点。"; return; }
+        leaderReplanning = mesh.Busy;
+        if (approach.TakeArrival() == null)
+        { leaderWaitRetryAt = now.AddSeconds(5); Status = "靠近车头路线未完成，5秒后重试。"; return; }
+        leaderWaitResumeAt = now.AddSeconds(5);
+        Status = "已靠近车头，原地等待5秒后再检查位置。";
     }
     private void Park(Vector3 player, DateTimeOffset now)
     {
@@ -764,8 +873,10 @@ internal sealed class FellingFollowHelper(IslandTravelHelper travel, INavigation
         Active = false; pending = goal = last = null; pendingFate = null; encounter = null; goalFate = null;
         navigationOnly = false;
         eatAvailable = false;
+        coordinateWaitReached = false;
+        waitingBoss = null; waitingDistance = 0; waitingSync = null; nextWaitAdjustment = default;
         leaderHold = userPaused = false; idleUntil = default;
-        leaderWaitPosition = null; leaderWaitAttemptAt = default;
+        leaderWaitResumeAt = default;
         leaderWaitRetryAt = default;
         leaderReplanning = false;
         leaderMissingSince = null;

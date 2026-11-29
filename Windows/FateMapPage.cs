@@ -85,6 +85,7 @@ internal sealed class FateMapPage(IFateMapProvider provider, IMapTextures textur
     private float zoom = 1;
     private Vector2 centre = new(.5f);
     private DateTimeOffset nextTiming;
+    private IReadOnlyDictionary<ushort, FateRecord>? clearingRecords;
     private readonly Dictionary<ushort, FateTimingResult> timing = new();
     private readonly Dictionary<ushort, FateTimingResult> markerTiming = new();
     private bool notificationEnabled, notificationInitialized;
@@ -341,6 +342,8 @@ internal sealed class FateMapPage(IFateMapProvider provider, IMapTextures textur
 
     private void UpdateTiming(IslandMap island, FateMapSnapshot snapshot, DateTimeOffset now)
     {
+        if (clearingRecords != null && !ReferenceEquals(clearingRecords, snapshot.Records))
+        { clearingRecords = null; nextTiming = default; }
         if (now < nextTiming) return;
         timing.Clear(); markerTiming.Clear();
         foreach (var point in island.Fates)
@@ -385,23 +388,27 @@ internal sealed class FateMapPage(IFateMapProvider provider, IMapTextures textur
             triggerSelection.SetIsland(island.Territory);
             var now = DateTimeOffset.UtcNow;
             UpdateTiming(island, snapshot, now);
-            ImGui.SetNextItemWidth(-1);
+            ImGui.SetNextItemWidth(Math.Max(80, ImGui.GetContentRegionAvail().X - ImGui.CalcTextSize("清除记录").X - ImGui.GetStyle().FramePadding.X * 2 - ImGui.GetStyle().ItemSpacing.X));
             var fateIndex = Array.FindIndex(island.Fates.ToArray(), point => point.Seed.Id == selected) + 1;
             var names = new[] { "选择 FATE" }.Concat(island.Fates.Select(point => point.Name)).ToArray();
             if (ImGui.Combo("##AutomationFate", ref fateIndex, names, names.Length))
                 selected = fateIndex == 0 ? (ushort)0 : island.Fates[fateIndex - 1].Seed.Id;
+            ImGui.SameLine(); DrawClearRecordsButton(island, snapshot);
             if (navigation == null) { ImGui.TextDisabled("自动化尚未就绪。"); return; }
             if (ImGui.CollapsingHeader("跟随伐木", ImGuiTreeNodeFlags.DefaultOpen)) automation.DrawFollow(navigation.Snapshot);
             DrawAutomationDivider();
             if (ImGui.CollapsingHeader("自动触发", ImGuiTreeNodeFlags.DefaultOpen)) DrawTriggerPlanner(island, snapshot);
             DrawAutomationDivider();
-            if (bunnies != null && ImGui.CollapsingHeader("幸福兔挖宝")) bunnies.DrawSummary(island, navigation);
-            DrawAutomationDivider();
-            if (ImGui.CollapsingHeader("FATE 详情与触发队列"))
+            if (ImGui.CollapsingHeader("FATE 列表与详情"))
             {
                 DrawSelectedFate(island, snapshot);
+                DrawList(island.Fates.Where(f => showBunnies || !f.Seed.Bunny).ToArray(), now);
                 DrawTriggerQueue(island, snapshot, navigation.Snapshot.KillCounts);
             }
+            DrawAutomationDivider();
+            automation.DrawDiscordSettings();
+            DrawAutomationDivider();
+            if (bunnies != null && ImGui.CollapsingHeader("幸福兔挖宝")) bunnies.DrawSummary(island, navigation);
             DrawAutomationDivider();
             automation.DrawHistory(navigation.Snapshot);
         }
@@ -445,8 +452,12 @@ internal sealed class FateMapPage(IFateMapProvider provider, IMapTextures textur
                 ImGui.SameLine(); ImGui.Checkbox("简称", ref showLabels);
                 if (bunnies != null) { ImGui.SameLine(); bunnies.DrawVisibilityToggle(); }
                 ImGui.SameLine(); ImGui.Checkbox("元灵", ref showElementals);
-                ImGui.SameLine(); ImGui.Checkbox("小怪区域", ref showMobs);
+                ImGui.SameLine();
+                var recordWidth = ImGui.CalcTextSize("小怪区域清除记录").X + ImGui.GetFrameHeight() + ImGui.GetStyle().FramePadding.X * 2 + ImGui.GetStyle().ItemSpacing.X;
+                if (ImGui.GetContentRegionAvail().X < recordWidth) ImGui.NewLine();
+                ImGui.Checkbox("小怪区域", ref showMobs);
                 if (ImGui.IsItemHovered()) ImGui.SetTooltip("显示已观测小怪区域");
+                ImGui.SameLine(); DrawClearRecordsButton(provider.Islands[islandIndex], snapshot);
                 if (ImGui.CollapsingHeader("FATE 通知设置")) DrawNotifications(snapshot);
             }
             var island = provider.Islands[islandIndex];
@@ -462,10 +473,15 @@ internal sealed class FateMapPage(IFateMapProvider provider, IMapTextures textur
                 DrawSelectedFate(island, snapshot);
                 if (navigation != null) { DrawAutomationDivider(); DrawTriggerPlanner(island, snapshot); }
                 if (automation != null && navigation != null) { DrawAutomationDivider(); automation.DrawFollow(navigation.Snapshot); }
-                if (bunnies != null) { DrawAutomationDivider(); bunnies.DrawSummary(island, navigation); }
+                if (automation == null && bunnies != null) { DrawAutomationDivider(); bunnies.DrawSummary(island, navigation); }
                 DrawAutomationDivider();
                 if (ImGui.CollapsingHeader("FATE 列表")) DrawList(points, now);
                 DrawTriggerQueue(island, snapshot, navigation?.Snapshot.KillCounts);
+                if (automation != null)
+                {
+                    DrawAutomationDivider(); automation.DrawDiscordSettings();
+                    if (bunnies != null) { DrawAutomationDivider(); bunnies.DrawSummary(island, navigation); }
+                }
                 if (automation != null && navigation != null)
                 {
                     DrawAutomationDivider();
@@ -707,6 +723,16 @@ internal sealed class FateMapPage(IFateMapProvider provider, IMapTextures textur
 
     private void DrawSelectedFate(IslandMap island, FateMapSnapshot snapshot)
     {
+        if (navigation != null)
+        {
+            CommonControls.DrawPartyOptions(navigation);
+            if (ImGui.BeginTable("##FateCommunication", 2, ImGuiTableFlags.SizingStretchSame))
+            {
+                CommonControls.DrawShoutButtons(navigation, provider);
+                ImGui.EndTable();
+            }
+            ImGui.Separator();
+        }
         ImGui.TextUnformatted("当前选中 FATE");
         var definition = island.Fates.FirstOrDefault(f => f.Seed.Id == selected);
         if (definition != null)
@@ -746,6 +772,16 @@ internal sealed class FateMapPage(IFateMapProvider provider, IMapTextures textur
             ImGui.EndDisabled();
         }
         else ImGui.TextDisabled("点地图上的 FATE 查看详情。");
+    }
+
+    private void DrawClearRecordsButton(IslandMap island, FateMapSnapshot snapshot)
+    {
+        ImGui.BeginDisabled(snapshot.CurrentTerritory != island.Territory || snapshot.EntryStartedAt == null);
+        if (ImGui.SmallButton("清除记录"))
+        { clearingRecords = snapshot.Records; provider.ClearRecords(island.Territory); nextTiming = default; }
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip("清除当前副本的FATE历史和本轮触发击杀记录，按新岛观测；不删除路线和宝藏点。当前活动FATE仍会显示。无额外众包查询。");
     }
 
     private void DrawList(IReadOnlyList<FateDefinition> points, DateTimeOffset now)

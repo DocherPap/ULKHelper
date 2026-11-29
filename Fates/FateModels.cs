@@ -28,6 +28,7 @@ internal interface IFateMapProvider
     void Mark(FateDefinition fate);
     void RecordAppearance(ushort id, double minutesAgo);
     void ClearRecord(ushort id);
+    void ClearRecords(uint territory) { }
     void ConfigureNotifications(FateNotificationSettings settings);
 }
 

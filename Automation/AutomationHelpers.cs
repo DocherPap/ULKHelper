@@ -80,7 +80,7 @@ internal sealed partial class AutomationHelpers : IAutomationHelpers, IDisposabl
         navigation = new(mesh, new IslandCrystalGameAdapter(objects, gui, data), arrivalGame, combat);
         surveyTravel = new(mesh, new IslandCrystalGameAdapter(objects, gui, data), arrivalGame, combat);
         bunnyTravel = new(mesh, new IslandCrystalGameAdapter(objects, gui, data), arrivalGame, combat);
-        quickElementalSurvey = settings?.Get("common.quickElementalSurvey", false) ?? false;
+        settings?.RemoveKeysWithPrefix("common.quickElementalSurvey");
         follow = new(navigation, mesh, mounts, combat);
         kills = new(objects, fates, data);
         trigger = new(mesh, mounts, combat, new IslandCrystalGameAdapter(objects, gui, data),
@@ -215,6 +215,12 @@ internal sealed partial class AutomationHelpers : IAutomationHelpers, IDisposabl
         Loading: conditions[ConditionFlag.BetweenAreas] || conditions[ConditionFlag.BetweenAreas51] || objects.LocalPlayer == null,
         RangedJob: objects.LocalPlayer?.ClassJob.Value.Role is 3 or 4);
     public AutomationSnapshot Snapshot => snapshot;
+    public void ClearTriggerRecords(uint territory) => commands.Enqueue(() =>
+    {
+        if (client.TerritoryType != territory) return;
+        kills.Reset(); nextKills = default;
+        listener.ClearTriggerHistory();
+    });
     public void SelectLeader(PlayerIdentity identity) => commands.Enqueue(() => SetLeader(identity));
     private void SetLeader(PlayerIdentity identity)
     {

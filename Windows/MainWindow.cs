@@ -59,11 +59,34 @@ internal sealed class MainWindow : Window
     }
 
     public FloatingWindow CreateFloatingWindow(SettingsStore store) =>
-        floating = new(store, common, weather, fateMap, automation, itemStatistics, index =>
-        {
-            requestedTab = index;
-            IsOpen = true;
-        }, () => IsOpen = false);
+        floating = new(store, common, weather, fateMap, automation, itemStatistics, index => ShowMain(index), ShowFloating);
+
+    public void ShowMain(int? page = null)
+    {
+        if (page is { } index && index >= 0 && index < TabCount) requestedTab = index;
+        SetFloatingVisible(false);
+        IsOpen = true;
+    }
+
+    public void ShowFloating()
+    {
+        if (floating == null) return;
+        SetFloatingVisible(true);
+        IsOpen = false;
+    }
+
+    public void HideWindows()
+    {
+        SetFloatingVisible(false);
+        IsOpen = false;
+    }
+
+    private void SetFloatingVisible(bool visible)
+    {
+        if (floating != null) floating.IsOpen = visible;
+        settings?.Put("floating.visible", visible);
+        settings?.Flush();
+    }
 
     public override void Draw()
     {
@@ -149,5 +172,5 @@ internal sealed class MainWindow : Window
     }
 
     private void DrawItemStatisticsPage() => itemStatistics.Draw();
-    private void DrawCommonPage() => common.Draw(drawWindowSettings: floating == null ? null : floating.DrawSettings);
+    private void DrawCommonPage() => common.Draw(drawWindowSettings: floating == null ? null : () => floating.DrawSettings());
 }

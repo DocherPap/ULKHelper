@@ -6,7 +6,9 @@ internal sealed record FateTimingResult(string Text, DateTimeOffset? Until, uint
 
 internal static class FateTiming
 {
-    public const uint ActiveColor = 0xFF70F080, CoolingColor = 0xFF70B0FF, UnknownColor = 0xFFAAAAAA, ReadyColor = 0xFF80DEDF;
+    // ImGui ABGR: active light blue, cooling orange, unknown grey, ready light green, waiting light yellow.
+    public const uint ActiveColor = 0xFFF5CD91, CoolingColor = 0xFF56A7F5, UnknownColor = 0xFFAAAAAA,
+        ReadyColor = 0xFFAAE2A9, WaitingColor = 0xFFA0E7F7;
     public static FateTimingResult Describe(FateDefinition fate, FateRecord? record, WeatherZone? zone, DateTimeOffset now)
     {
         if (record is { Active: true })
@@ -22,15 +24,16 @@ internal static class FateTiming
         var next = NextConditions(displayCondition, zone, now);
         if (next == null) return new("条件窗口未知", null, UnknownColor);
         if (next > now)
-            return new(fate.Seed.WeatherId != 0 ? "天气等待" : "夜间等待", next, CoolingColor);
+            return new(fate.Seed.WeatherId != 0 ? "天气等待" : "夜间等待", next, WaitingColor);
         var close = CurrentWindowEnd(displayCondition, zone, now);
-        if (close != null) return new(fate.Seed.WeatherId != 0 ? "天气剩余" : "夜间剩余", close, ReadyColor);
+        if (close != null) return new(fate.Seed.WeatherId != 0 ? "天气剩余" : "夜间剩余", close,
+            record == null ? UnknownColor : ReadyColor);
         return record == null ? new("未知 · 未记录", null, UnknownColor) : new("条件可用 · 待触发", null, ReadyColor);
     }
 
     public static FateTimingResult ForMarker(FateDefinition fate, FateRecord? record, FateTimingResult detail, DateTimeOffset now)
     {
-        if (fate.Seed.Bunny && record is { Active: true }) return detail;
+        if (record is { Active: true }) return detail;
         var ready = record?.Appeared.AddMinutes(fate.Seed.CooldownMinutes);
         return ready > now ? new("刷新剩余", ready, detail.Color) : detail;
     }

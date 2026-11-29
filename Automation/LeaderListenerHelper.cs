@@ -64,6 +64,12 @@ internal sealed class LeaderListenerHelper
         Destination = null;
         if (clearHistory) history.Clear();
     }
+    public void ClearTriggerHistory()
+    {
+        var retained = history.Where(message => message.Channel != "小怪击杀").ToArray();
+        history.Clear();
+        foreach (var message in retained) history.Enqueue(message);
+    }
 
     public bool Receive(PlayerIdentity sender, string channel, string text, MapDestination? link,
         uint territory, uint map, Vector3 player, DateTimeOffset time, Func<MapDestination, bool> mark, bool following = false)

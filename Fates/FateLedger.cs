@@ -4,10 +4,11 @@ namespace ULKHelper.Fates;
 internal sealed class FateLedger(IReadOnlyList<IslandMap> islands)
 {
     private readonly Dictionary<ushort, FateRecord> records = new();
+    private DateTimeOffset? ignoreOldEnded;
     private readonly HashSet<ushort> ids = islands.SelectMany(i => i.Fates).Select(f => f.Seed.Id).ToHashSet();
     private readonly HashSet<ushort> bunnyIds = islands.SelectMany(i => i.Fates).Where(f => f.Seed.Bunny).Select(f => f.Seed.Id).ToHashSet();
     public IReadOnlyDictionary<ushort, FateRecord> Snapshot => new Dictionary<ushort, FateRecord>(records);
-    public void Reset() => records.Clear();
+    public void Reset(DateTimeOffset? clearedAt = null) { records.Clear(); ignoreOldEnded = clearedAt; }
     public void Clear(ushort id) => records.Remove(id);
     public void Import(IReadOnlyDictionary<ushort, DateTimeOffset> appearances, uint territory, DateTimeOffset now)
         => Import(appearances.Select(p => new FateHistoryEntry(p.Key, p.Value, Crowdsourced: true)), territory, now);
@@ -40,6 +41,8 @@ internal sealed class FateLedger(IReadOnlyList<IslandMap> islands)
             if (!ids.Contains(observation.Id)) continue;
             seen.Add(observation.Id);
             records.TryGetValue(observation.Id, out var previous);
+            if (previous == null && observation.Activity == FateActivity.Ended && ignoreOldEnded is { } cutoff
+                && (observation.Started == null || observation.Started <= cutoff)) continue;
             var validStart = observation.Started is { } start && FateHistoryCache.IsRecent(start, now);
             if (!validStart && observation.Activity == FateActivity.Ended && previous == null) continue;
             var usePrevious = !validStart && previous != null && (previous.Active || observation.Activity == FateActivity.Ended);

@@ -22,6 +22,12 @@ internal sealed class EntryCrowdsourceLookup(Func<CrowdScope, CancellationToken,
         try { pending = fetch(scope, cancellation.Token); }
         catch (Exception ex) { Status = "进岛查询失败：" + ex.Message; }
     }
+    public void SuppressForEntry()
+    {
+        Reset();
+        Attempted = true;
+        Status = "已清除记录，本次入岛不再导入众包历史。";
+    }
     public CrowdSnapshot? TakeCompleted()
     {
         if (pending is not { IsCompleted: true }) return null;

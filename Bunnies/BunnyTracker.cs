@@ -29,6 +29,12 @@ internal sealed class BunnyTracker : IBunnyTracker, IDisposable
     private sealed record Frame(uint Territory,uint Map,ulong Character,Vector3 Position,DateTimeOffset Time,bool Buff,bool RecentBuff,long Generation);
     private long generation,resetVersion;private int flagAttempts;private DateTimeOffset nextFlag;private bool currentBuff;
     private volatile Frame? lastFrame;
+    private Frame? carrotUse;
+    public void NoteCarrotUse(Vector3 position, DateTimeOffset now)
+    {
+        if (lastFrame is { } frame)
+            Interlocked.Exchange(ref carrotUse, frame with { Position = position, Time = now });
+    }
     private DateTimeOffset buffSeen;private bool wasBuff;private (uint Territory,uint Map,uint Instance,ulong Player,uint Room) context;
     private DateTimeOffset? lastTreasureAt;
     private volatile BunnySnapshot snapshot=new(0,false,null,[],new HashSet<string>(),[],"等待幸福兔状态。");
@@ -74,7 +80,10 @@ internal sealed class BunnyTracker : IBunnyTracker, IDisposable
         var text=SeString.Parse(message.OriginalMessage.Data.Span).TextValue;
         var distance=BunnyRules.Parse(text);if(distance==null)return;
         if (!frame.Buff && (distance != BunnyDistance.Here || !text.Contains("发现了财宝", StringComparison.Ordinal))) return;
-        incoming.Enqueue((frame,new(frame.Position,distance.Value,text,now,BunnyRules.ParseDirection(text))));
+        var use = Interlocked.Exchange(ref carrotUse, null);
+        var origin = use != null && use.Generation == frame.Generation && now >= use.Time && now - use.Time <= TimeSpan.FromSeconds(4)
+            ? use.Position : frame.Position;
+        incoming.Enqueue((frame,new(origin,distance.Value,text,now,BunnyRules.ParseDirection(text))));
     }
     private unsafe void Tick(IFramework update)
     {

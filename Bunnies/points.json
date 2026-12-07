@@ -272,8 +272,12 @@
   {
     "Territory": 763,
     "Id": "296def43-9a45-4b1e-b6dd-e4638502f37b",
-    "X": 17.1,
-    "Y": 20.1
+    "X": 17.047863,
+    "Y": 20.107702,
+    "Height": -628.80896,
+    "Exact": true,
+    "Origin": 0,
+    "ObservedAt": "2026-12-06T21:58:55.8679114-07:00"
   },
   {
     "Territory": 763,
@@ -722,8 +726,12 @@
   {
     "Territory": 827,
     "Id": "74c4b827-817c-4af6-83ca-60914bee1cbf",
-    "X": 24.9,
-    "Y": 24
+    "X": 24.95396,
+    "Y": 24.0083,
+    "Height": 503.02112,
+    "Exact": true,
+    "Origin": 0,
+    "ObservedAt": "2026-11-29T18:37:13.2755555-07:00"
   },
   {
     "Territory": 827,
@@ -836,8 +844,12 @@
   {
     "Territory": 827,
     "Id": "e97fd48e-af56-4963-8578-9811fb6a0010",
-    "X": 5.3,
-    "Y": 12.2
+    "X": 5.236197,
+    "Y": 12.269528,
+    "Height": 515.9805,
+    "Exact": true,
+    "Origin": 0,
+    "ObservedAt": "2026-11-29T09:58:40.3309567-07:00"
   },
   {
     "Territory": 827,
@@ -874,7 +886,7 @@
     "Height": 505.93613,
     "Exact": true,
     "Origin": 0,
-    "ObservedAt": "2026-11-08T00:55:39.057962-07:00"
+    "ObservedAt": "2026-12-06T21:34:17.0991968-07:00"
   },
   {
     "Territory": 827,
@@ -884,7 +896,7 @@
     "Height": 495.79736,
     "Exact": true,
     "Origin": 0,
-    "ObservedAt": "2026-11-08T23:25:10.0745937-07:00"
+    "ObservedAt": "2026-11-29T10:10:23.3886813-07:00"
   },
   {
     "Territory": 763,
@@ -905,5 +917,65 @@
     "Exact": true,
     "Origin": 0,
     "ObservedAt": "2026-11-28T06:56:52.3132636-07:00"
+  },
+  {
+    "Territory": 795,
+    "Id": "local-59e1aa28498744149694f5a6c784fcc7",
+    "X": 24.429117,
+    "Y": 36.635094,
+    "Height": 752.4524,
+    "Exact": true,
+    "Origin": 0,
+    "ObservedAt": "2026-11-29T09:40:56.058735-07:00"
+  },
+  {
+    "Territory": 827,
+    "Id": "local-4819f3157698411c8a1695f932e1db0a",
+    "X": 9.203103,
+    "Y": 13.538834,
+    "Height": 511.95135,
+    "Exact": true,
+    "Origin": 0,
+    "ObservedAt": "2026-11-29T10:20:57.0312911-07:00"
+  },
+  {
+    "Territory": 827,
+    "Id": "local-287adc60e65545d6a77539d5f711020e",
+    "X": 2.808092,
+    "Y": 16.261787,
+    "Height": 523.23303,
+    "Exact": true,
+    "Origin": 0,
+    "ObservedAt": "2026-11-29T10:32:11.0577191-07:00"
+  },
+  {
+    "Territory": 827,
+    "Id": "local-ab83af12f2404b50a398c37096bda0cb",
+    "X": 33.11623,
+    "Y": 29.400084,
+    "Height": 497.07162,
+    "Exact": true,
+    "Origin": 0,
+    "ObservedAt": "2026-11-29T10:45:47.1934879-07:00"
+  },
+  {
+    "Territory": 827,
+    "Id": "local-d62c5443f62e4096b3adbcfad9d15b82",
+    "X": 5.489161,
+    "Y": 28.817406,
+    "Height": 505.52808,
+    "Exact": true,
+    "Origin": 0,
+    "ObservedAt": "2026-11-29T11:39:49.8049944-07:00"
+  },
+  {
+    "Territory": 827,
+    "Id": "local-56e065e3da2146c3bf51b3c7a8a3233f",
+    "X": 34.709976,
+    "Y": 16.340904,
+    "Height": 502.98627,
+    "Exact": true,
+    "Origin": 0,
+    "ObservedAt": "2026-11-29T11:48:31.1554648-07:00"
   }
 ]

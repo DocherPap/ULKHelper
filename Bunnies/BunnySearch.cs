@@ -16,6 +16,7 @@ internal sealed record BunnySnapshot(uint Territory,bool Active,Vector3? Player,
 internal interface IBunnyTracker
 {
     BunnySnapshot Snapshot{get;}
+    void NoteCarrotUse(Vector3 position, DateTimeOffset now);
     IReadOnlyList<BunnyPoint> Catalog => [];
     void Undo();void Reset();void Manual(BunnyDistance distance,BunnyDirection? direction=null);
 }
@@ -56,6 +57,25 @@ internal static class BunnyCalibration
         => Vector2.Distance(new(point.X, point.Y), other) * 2048 / (41 * (map.SizeFactor / 100f));
 }
 
+internal sealed class BunnyProbeClock
+{
+    private DateTimeOffset next, lastUse;
+    public int Unanswered { get; private set; }
+    public bool Due(DateTimeOffset now) => now >= next && (Unanswered == 0 || now - lastUse >= TimeSpan.FromSeconds(4));
+    public void Reset(DateTimeOffset now) { next = now; lastUse = default; Unanswered = 0; }
+    public void Request(DateTimeOffset now) => next = now;
+    public void Sent(DateTimeOffset now)
+    {
+        lastUse = now;
+        next = now.AddSeconds(10);
+        Unanswered++;
+    }
+    public void Received(DateTimeOffset clueTime)
+    {
+        if (clueTime >= lastUse) Unanswered = 0;
+    }
+}
+
 internal static class BunnyRules
 {
     public static bool CanRecordHint(bool buff,int channel,TimeSpan frameAge) => buff&&channel==57&&frameAge>=TimeSpan.Zero&&frameAge<=TimeSpan.FromMilliseconds(500);
@@ -73,6 +93,34 @@ internal static class BunnyRules
         BunnyDistance.VeryNear => veryNearCount > 3 ? 2.5f : 5,
         _ => float.PositiveInfinity,
     };
+
+    public static float DirectionStep(BunnyClue clue, BunnyClue? previous, int veryNearCount)
+    {
+        var step = clue.Distance switch
+        {
+            BunnyDistance.FarAway => 200f,
+            BunnyDistance.Near => 25f,
+            _ => MovementLimit(clue.Distance, veryNearCount),
+        };
+        if (clue.Direction is { } direction && previous?.Direction is { } old)
+        {
+            var turn = Math.Abs((int)direction - (int)old);
+            var separation = Vector2.Distance(new(clue.Position.X, clue.Position.Z), new(previous.Position.X, previous.Position.Z));
+            if (turn is >= 3 and <= 5 && separation >= 1)
+                step = Math.Min(step, Math.Max(1, separation / 2));
+        }
+        return step;
+    }
+
+    public static bool Advances(Vector3 origin, Vector3 goal, Vector3 point)
+    {
+        var desired = new Vector2(goal.X - origin.X, goal.Z - origin.Z);
+        var actual = new Vector2(point.X - origin.X, point.Z - origin.Z);
+        var length = desired.Length();
+        if (length < .5f) return false;
+        var forward = Vector2.Dot(actual, desired / length);
+        return forward >= Math.Min(1, length / 2) && forward >= actual.Length() * .7071f;
+    }
 
     public static Vector3 LimitMovement(Vector3 origin, Vector3 goal, float limit)
     {
@@ -109,9 +157,11 @@ internal static class BunnyRules
     public static bool MatchesDirection(Vector3 candidate, Vector3 origin, BunnyDirection direction, float radius = CandidateRadius)
         => Intersects(candidate - origin, 0, float.PositiveInfinity, direction, radius);
 
-    public static bool Matches(Vector3 candidate, BunnyClue clue, float radius = CandidateRadius)
+    public static bool Matches(Vector3 candidate, BunnyClue clue, float radius = CandidateRadius, bool allowObservedNearDistance = false)
     {
         var (min, max) = Range(clue.Distance);
+        // A confirmed Pagos chest was 89.6 m away at a CN “不远” probe. Use only for fallback candidates.
+        if (allowObservedNearDistance && clue.Distance == BunnyDistance.Near) max = 90;
         return Intersects(candidate - clue.Position, min, max,
             clue.Distance == BunnyDistance.Here ? null : clue.Direction, radius);
     }
@@ -141,7 +191,7 @@ internal sealed class BunnySearch(BunnyPoint[] points)
     private readonly List<BunnyClue> clues=[];
     private HashSet<string> candidates=[];
     private IslandMap? island;
-    private bool listening;
+    private bool listening, relaxedDistance;
     public bool Active=>listening;
     public IReadOnlyList<BunnyClue> Clues=>clues.ToArray();
     public IReadOnlySet<string> Candidates=>candidates.ToHashSet();
@@ -162,20 +212,29 @@ internal sealed class BunnySearch(BunnyPoint[] points)
     public bool Add(BunnyClue clue)
     {
         if(!listening||island==null||!float.IsFinite(clue.Position.X)||!float.IsFinite(clue.Position.Z))return false;
-        if(clues.Count>=60){Status="本轮已记录60条线索，请重置后继续。";return false;}
+        // Keep accepting live probes throughout a long hunt; bound the retained history.
         if(clues.LastOrDefault() is {} old&&clue.Time-old.Time<TimeSpan.FromMilliseconds(300)&&clue.Text==old.Text)return false;
         clue=clue with {Direction=clue.Distance==BunnyDistance.Here?null:clue.Direction??BunnyRules.ParseDirection(clue.Text)};
+        if (clues.Count >= 60) clues.RemoveAt(0);
         clues.Add(clue);Recalculate();
-        Status=Conflict?"线索与固定点位矛盾，暂停自动旗标；可撤销上条或重置。":$"已记录{clues.Count}条线索，剩余{candidates.Count}个候选。";return true;
+        Status = Conflict ? "固定点位无匹配，已保留线索。" : relaxedDistance
+            ? $"放宽不远距离后有{candidates.Count}个参考点，等待新线索。"
+            : $"已记录{clues.Count}条线索，剩余{candidates.Count}个候选。";
+        return true;
     }
     internal void ReplacePoints(BunnyPoint[] value) { points = value; Recalculate(); }
     internal void Recalculate()
     {
-        candidates=island==null?[]:points.Where(p=>p.Territory==island.Territory&&clues.All(c=>BunnyRules.Matches(MapProjection.MapToWorld(new(p.X,p.Y),island),c))).Select(p=>p.Id).ToHashSet();
+        HashSet<string> Matching(bool relaxed) => island == null ? [] : points.Where(p => p.Territory == island.Territory
+            && clues.All(c => BunnyRules.Matches(MapProjection.MapToWorld(new(p.X,p.Y),island), c, allowObservedNearDistance: relaxed)))
+            .Select(p => p.Id).ToHashSet();
+        candidates = Matching(false);
+        relaxedDistance = candidates.Count == 0 && island?.Territory == 763 && clues.Any(c => c.Distance == BunnyDistance.Near);
+        if (relaxedDistance) candidates = Matching(true);
         Conflict=clues.Count>0&&candidates.Count==0;
     }
     public void Undo(){if(clues.Count==0)return;clues.RemoveAt(clues.Count-1);Recalculate();Status=$"已撤销，剩余{candidates.Count}个候选。";}
-    public BunnyPoint? Unique()=>listening&&!Conflict&&clues.Count>0&&candidates.Count==1&&Flagged!=candidates.Single()
+    public BunnyPoint? Unique()=>listening&&!Conflict&&!relaxedDistance&&clues.Count>0&&candidates.Count==1&&Flagged!=candidates.Single()
         ?points.First(p=>p.Id==candidates.Single()):null;
     public void Unrecognized(string text)=>Status="未识别提示中的方向，未使用本条线索："+text;
     public void FlagFailed()=>Status="点位已确定，但旗标设置3次未成功，请重置后重试。";

@@ -34,8 +34,12 @@ internal sealed partial class AutomationHelpers
     private (ushort Id, int Start) bunnyFate;
     private enum BunnyPhase { Waiting, Travel, Fight, Reward, Search, SearchFight, SearchRemount, Chest }
     private BunnyPhase bunnyPhase;
-    private DateTimeOffset bunnyStarted, bunnyPhaseAt, nextBunnyTick, nextBunnyCarrot, lastBunnyClue, nextBunnySync, nextBunnyMove;
-    private Vector3? bunnyGoal, lastFailedClueOrigin;
+    private DateTimeOffset bunnyStarted, bunnyPhaseAt, nextBunnyTick, lastBunnyClue, nextBunnySync, nextBunnyMove;
+    private readonly BunnyProbeClock bunnyProbe = new();
+    private Vector3? bunnyGoal, stalledBunnyTarget, bunnyStallOrigin;
+    private int bunnyStalls;
+    private DateTimeOffset? bunnyCarrotUnavailableSince;
+    private bool bunnyGoalHasHeight;
     private bool bunnyCombatOwned, bunnyCombatEnabled, bunnyDirectionOnly;
     private int bunnySyncAttempts, bunnyCarrotFailures, bunnyVeryNearClues;
     private int bunnyLimit;
@@ -145,7 +149,10 @@ internal sealed partial class AutomationHelpers
 
     private void BeginBunnySearch(DateTimeOffset now)
     {
-        bunnyGoal = lastFailedClueOrigin = null;
+        bunnyGoal = stalledBunnyTarget = bunnyStallOrigin = null;
+        bunnyStalls = 0;
+        bunnyCarrotUnavailableSince = null;
+        bunnyGoalHasHeight = false;
         bunnyDirectionOnly = false;
         bunnySearchCombatPending = bunnySearchAtGoal = false;
         bunnyTreasureCounted = false;
@@ -153,7 +160,7 @@ internal sealed partial class AutomationHelpers
         bunnyCarrotFailures = 0;
         bunnyVeryNearClues = 0;
         lastBunnyClue = default;
-        nextBunnyCarrot = now;
+        bunnyProbe.Reset(now);
         SetBunnyPhase(BunnyPhase.Search, now, "已获得指引财宝，等待幸运胡萝卜线索。");
     }
 
@@ -176,7 +183,7 @@ internal sealed partial class AutomationHelpers
                 : "自动挖宝当前阶段已超时。");
             return;
         }
-        if (loading && bunnyTravel.Transferring) return;
+        if (loading && bunnyTravel.Transferring) { bunnyCarrotUnavailableSince = null; return; }
         if (loading || objects.LocalPlayer is not { IsDead: false } player)
         { StopBunnyAutomation("角色状态变化，已停止自动挖宝。"); return; }
         var safe = SafeState(bunnyTravel.Interacting || bunnyTravel.Transferring);
@@ -188,6 +195,7 @@ internal sealed partial class AutomationHelpers
         }
         var mounted = conditions[ConditionFlag.Mounted];
         var inCombat = conditions[ConditionFlag.InCombat];
+        if (inCombat || player.IsCasting || bunnyTravel.Interacting || bunnyTravel.Transferring) bunnyCarrotUnavailableSince = null;
         var snapshot = bunnyTracker!.Snapshot;
         var hasBuff = player.StatusList.Any(s => s.StatusId == 1531);
         if (bunnyPhase == BunnyPhase.Search && bunnyTravel.Active && (inCombat || bunnySearchCombatPending))
@@ -200,7 +208,11 @@ internal sealed partial class AutomationHelpers
                 return;
             }
             bunnySearchCombatPending = false;
-            if (bunnyTravel.TakeArrival() == null)
+            if (bunnyTravel.FailedTreasureGoal is { } stuck)
+            {
+                if (!RecoverBunnyStall(player.Position, stuck, now)) return;
+            }
+            else if (bunnyTravel.TakeArrival() == null)
             { StopBunnyAutomation($"无法到达线索终点：{bunnyTravel.Status}"); return; }
             bunnySearchAtGoal = true;
             if (inCombat) BeginBunnySearchFight(now);
@@ -223,7 +235,7 @@ internal sealed partial class AutomationHelpers
             if (mount != TravelMountResult.Mounted) return;
             if (snapshot.Clues.LastOrDefault() is { } oldClue && oldClue.Time > lastBunnyClue)
                 lastBunnyClue = oldClue.Time;
-            nextBunnyCarrot = now;
+            bunnyProbe.Reset(now);
             SetBunnyPhase(BunnyPhase.Search, now, "已脱战并上坐骑，继续检查指引财宝。");
         }
         if ((bunnyPhase is BunnyPhase.Search or BunnyPhase.Chest) && !bunnyTreasureCounted
@@ -363,14 +375,20 @@ internal sealed partial class AutomationHelpers
             else
             {
                 bunnySearchAtGoal = bunnyTravel.TakeArrival() != null;
-                if (!bunnySearchAtGoal) BunnyAutomationStatus = $"前往线索失败，等待下次提示：{bunnyTravel.Status}";
+                if (bunnyTravel.FailedTreasureGoal is { } stuck)
+                {
+                    if (!RecoverBunnyStall(player.Position, stuck, now)) return;
+                }
+                else if (bunnySearchAtGoal) bunnyProbe.Request(now);
+                else BunnyAutomationStatus = $"前往线索失败，等待下次提示：{bunnyTravel.Status}";
             }
         }
-        if (bunnyTravel.Transferring) return;
+        if (bunnyTravel.Transferring || bunnyTravel.Interacting) return;
         var clue = snapshot.Active && snapshot.Territory == world.Territory ? snapshot.Clues.LastOrDefault() : null;
-        if (clue != null && clue.Time > lastBunnyClue)
+        if (clue != null && clue.Time > lastBunnyClue && (stalledBunnyTarget == null || bunnyGoal != null || bunnyProbe.Unanswered > 0))
         {
             lastBunnyClue = clue.Time;
+            bunnyProbe.Received(clue.Time);
             if (clue.Distance == BunnyDistance.VeryNear) bunnyVeryNearClues++;
             if (clue.Distance == BunnyDistance.Here)
             {
@@ -379,17 +397,50 @@ internal sealed partial class AutomationHelpers
             }
             else UpdateBunnyGoal(world, player.Position, snapshot, clue, now);
         }
-        if (bunnyTravel.Active || now < nextBunnyCarrot || player.IsCasting || inCombat || combat.CleanupPending) return;
-        nextBunnyCarrot = now.AddSeconds(10);
+        if (!bunnyProbe.Due(now) || player.IsCasting || inCombat || combat.CleanupPending) return;
+        if (bunnyProbe.Unanswered >= 3)
+        { StopBunnyAutomation("连续三次使用胡萝卜后未收到有效线索。"); return; }
         var action = ActionManager.Instance();
-        if (action != null && action->GetActionStatus(ActionType.EventItem, LuckyCarrot) == 0
-            && action->UseAction(ActionType.EventItem, LuckyCarrot))
+        if (action == null || action->GetActionStatus(ActionType.EventItem, LuckyCarrot) != 0)
+        {
+            bunnyCarrotUnavailableSince ??= now;
+            if (now - bunnyCarrotUnavailableSince >= TimeSpan.FromSeconds(30))
+                StopBunnyAutomation("等待幸运胡萝卜可用超过 30 秒。");
+            return;
+        }
+        bunnyCarrotUnavailableSince = null;
+        if (action->UseAction(ActionType.EventItem, LuckyCarrot))
         {
             bunnyCarrotFailures = 0;
-            BunnyAutomationStatus = "已使用幸运胡萝卜，等待系统方向和距离提示。";
+            bunnyProbe.Sent(now);
+            if (stalledBunnyTarget != null && bunnyGoal == null) lastBunnyClue = now;
+            bunnyTracker.NoteCarrotUse(player.Position, now);
+            BunnyAutomationStatus = bunnyStalls > 0 && bunnyGoal == null
+                ? $"{bunnyTravel.Status} 已重新使用胡萝卜定位。" : "已使用幸运胡萝卜，等待系统方向和距离提示。";
         }
-        else if (++bunnyCarrotFailures >= 3)
-            StopBunnyAutomation("连续三次无法使用幸运胡萝卜，已停止。");
+        else
+        {
+            bunnyProbe.Request(now.AddSeconds(1));
+            if (++bunnyCarrotFailures >= 3) StopBunnyAutomation("连续三次无法使用幸运胡萝卜，已停止。");
+        }
+    }
+
+    private bool RecoverBunnyStall(Vector3 player, Vector3 stalledTarget, DateTimeOffset now)
+    {
+        if (bunnyStallOrigin is not { } old || Vector3.Distance(old, player) > 2) bunnyStalls = 0;
+        bunnyStallOrigin = player;
+        stalledBunnyTarget = stalledTarget;
+        bunnyGoal = null;
+        bunnyDirectionOnly = true;
+        lastBunnyClue = now;
+        bunnyProbe.Reset(now);
+        if (++bunnyStalls <= 3)
+        {
+            BunnyAutomationStatus = $"{bunnyTravel.Status} 等待重新使用胡萝卜。";
+            return true;
+        }
+        StopBunnyAutomation("同处重新定位三次后仍然卡住，已停止寻宝。");
+        return false;
     }
 
     private void BeginBunnySearchFight(DateTimeOffset now)
@@ -717,16 +768,12 @@ internal sealed partial class AutomationHelpers
 
     private void UpdateBunnyGoal(WorldContext world, Vector3 player, BunnySnapshot snapshot, BunnyClue clue, DateTimeOffset now)
     {
-        if (snapshot.Candidates.Count == 0 && !bunnyDirectionOnly)
+        if (snapshot.Candidates.Count == 0) bunnyDirectionOnly = true;
+        if (bunnyStallOrigin is { } stalledAt && Vector3.Distance(stalledAt, player) > 2)
         {
-            bunnyTravel.Stop();
-            bunnyGoal = null;
-            bunnyDirectionOnly = lastFailedClueOrigin is { } previous && NavigationRules.Distance(previous, clue.Position) <= 3;
-            lastFailedClueOrigin = clue.Position;
-            bunnyTracker!.Reset();
-            if (!bunnyDirectionOnly) { BunnyAutomationStatus = "没有匹配点位，已重置筛选，等待下次胡萝卜。"; return; }
+            bunnyStalls = 0;
+            bunnyStallOrigin = stalledBunnyTarget = null;
         }
-        else if (!bunnyDirectionOnly) lastFailedClueOrigin = null;
 
         var island = ElementalMaps?.Islands.FirstOrDefault(i => i.Territory == world.Territory && i.MapId == world.Map);
         if (island == null) return;
@@ -737,7 +784,10 @@ internal sealed partial class AutomationHelpers
         var refineNearby = unique != null && clue.Direction != null && !bunnyTravel.Active && bunnyGoal is { } previousGoal
             && NavigationRules.Distance(previousGoal, MapProjection.MapToWorld(new(unique.X, unique.Y), island)) <= 1
             && NavigationRules.Distance(player, previousGoal) <= NavigationRules.BunnyNearbyGroundRadius + 3;
-        if (!bunnyDirectionOnly && !refineNearby && unique != null)
+        var otherFloor = !bunnyDirectionOnly && world.Territory == 763 && unique?.Height is { } known && Math.Abs(player.Y - known) > 5;
+        // Keep the verified height when the chest is within the current horizontal step.
+        var usePoint = !bunnyDirectionOnly && unique != null && (!refineNearby || otherFloor);
+        if (usePoint && unique != null)
         {
             goal = MapProjection.MapToWorld(new(unique.X, unique.Y), island);
             if (unique.Height is { } height)
@@ -748,29 +798,42 @@ internal sealed partial class AutomationHelpers
         }
         else if (clue.Direction is { } direction)
         {
-            var (min, max) = BunnyRules.Range(clue.Distance);
-            var distance = float.IsFinite(max) ? (min + max) / 2 : 200;
-            if (float.IsFinite(movementLimit)) distance = movementLimit;
+            var previous = snapshot.Clues.Count > 1 ? snapshot.Clues[^2] : null;
+            var distance = BunnyRules.DirectionStep(clue, previous, bunnyVeryNearClues);
+            if (bunnyStalls > 0) distance = Math.Max(1, distance / (1 << bunnyStalls));
+            if (clue.Distance != BunnyDistance.FarAway || bunnyStalls > 0) movementLimit = distance;
             var angle = (int)direction * MathF.PI / 4;
             goal = clue.Position + new Vector3(MathF.Sin(angle) * distance, 0, -MathF.Cos(angle) * distance);
             var uv = MapProjection.ToUv(MapProjection.WorldToMap(goal, island), island.SizeFactor);
             goal = MapProjection.MapToWorld(MapProjection.ToMap(Vector2.Clamp(uv, new(.01f), new(.99f)), island.SizeFactor), island);
+            goal.Y = player.Y;
         }
         else return;
         var limited = BunnyRules.LimitMovement(player, goal, movementLimit);
         if (limited != goal) unknownHeight = true;
         goal = limited;
+        if (unknownHeight) goal.Y = player.Y;
         var arrivalRadius = float.IsFinite(movementLimit) ? .5f : 3;
-        if (bunnyTravel.Active && bunnyGoal is { } old && NavigationRules.Distance(old, goal) <= arrivalRadius) return;
+        if (bunnyTravel.Active && bunnyGoal is { } old && bunnyGoalHasHeight == !unknownHeight
+            && (unknownHeight || Math.Abs(old.Y - goal.Y) <= .5f)
+            && (NavigationRules.Distance(old, goal) <= arrivalRadius
+                || !usePoint && clue.Direction is { } heading && BunnyRules.MatchesDirection(old, player, heading, 0)
+                    && NavigationRules.Distance(player, old) <= NavigationRules.Distance(player, goal)
+                    && NavigationRules.Distance(player, old) > arrivalRadius))
+            return;
         bunnyTravel.Stop();
         bunnyGoal = goal;
-        bunnySearchAtGoal = NavigationRules.Distance(player, goal) <= arrivalRadius;
+        bunnyGoalHasHeight = !unknownHeight;
+        bunnySearchAtGoal = NavigationRules.Distance(player, goal) <= arrivalRadius && (unknownHeight || Math.Abs(player.Y - goal.Y) <= 5);
         if (bunnySearchAtGoal) return;
         bunnyTravel.Start(new(world.Territory, world.Map, goal, "幸福兔宝箱线索"), world, player, [], now,
-            summonMount: EnsureTravelMount(), useCrystals: !float.IsFinite(movementLimit),
+            summonMount: EnsureTravelMount(), useCrystals: !float.IsFinite(movementLimit) || otherFloor && !unknownHeight,
             waitWithoutFate: false, unknownHeight: unknownHeight, preferCrystals: true,
             arrivalRadius: arrivalRadius, nearbyGroundRadius: NavigationRules.BunnyNearbyGroundRadius,
-            groundFilter: float.IsFinite(movementLimit) ? p => NavigationRules.Distance(player, p) <= movementLimit + .1f : null,
+            groundFilter: p => (!float.IsFinite(movementLimit) || NavigationRules.Distance(player, p) <= movementLimit + .1f)
+                && (usePoint || BunnyRules.Advances(player, goal, p))
+                && (stalledBunnyTarget is not { } rejected || Vector3.Distance(p, rejected) > .5f)
+                && (!otherFloor || unknownHeight || Math.Abs(p.Y - goal.Y) <= 5),
             verifiedEndpointTolerance: float.IsFinite(movementLimit) ? .5f : null,
             bypassCrystalsInCombat: true, randomGroundSearch: true);
         BunnyAutomationStatus = bunnyTravel.Active ? "正在前往宝箱线索。" : bunnyTravel.Status;

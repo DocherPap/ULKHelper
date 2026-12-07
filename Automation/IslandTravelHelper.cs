@@ -47,6 +47,7 @@ internal sealed class IslandTravelHelper(INavigationMesh mesh, IIslandCrystalAct
     public bool HandlingPlatform => Active && (pagosEntry != null || pagosReturn || pagosPlatformFinal);
     public bool Transferring => Active && phase == Phase.Transfer;
     public bool Interacting => Active && phase == Phase.Menu;
+    public Vector3? FailedTreasureGoal { get; private set; }
     public Vector3? LocateCrystal(IslandCrystal crystal) => crystals.Locate(crystal);
     public string Status { get; private set; } = "尚未开始导航。";
     public string? CrystalDecision { get; private set; }
@@ -73,7 +74,7 @@ internal sealed class IslandTravelHelper(INavigationMesh mesh, IIslandCrystalAct
         bool randomGroundSearch = false)
     {
         if (Active) { Status = "请先停止当前导航。"; return; }
-        Stop(); CrystalDecision = null; goal = destination; context = world; origin = player; started = now;
+        Stop(); CrystalDecision = null; FailedTreasureGoal = null; goal = destination; context = world; origin = player; started = now;
         if (destination.Territory != world.Territory || destination.Map != world.Map || !NavigationRules.Finite(player))
         { Stop("目的地范围无效。"); return; }
         requireMount = summonMount; this.useCrystals = useCrystals; resumeFinal = false; travelMount.Reset();
@@ -359,7 +360,14 @@ internal sealed class IslandTravelHelper(INavigationMesh mesh, IIslandCrystalAct
                     BeginSource(player, fates, now);
                     return;
                 }
-                walk.Tick(world, player, safe, phase == Phase.Source ? [] : fates, now);
+                var walkTarget = walk.Target;
+                walk.Tick(world, player, safe, phase == Phase.Source ? [] : fates, now, monitorTreasureMovement: finalRandomGroundSearch);
+                if (finalRandomGroundSearch && (walk.MovementStalled || phase == Phase.Final && walk.EndpointUnreachable))
+                {
+                    FailedTreasureGoal = walkTarget;
+                    Stop(walk.Status);
+                    return;
+                }
                 Status = phase == Phase.Source ? "前往岛内水晶：" + walk.Status : walk.Status;
                 if (walk.Active) return;
                 var completed = walk.TakeArrival();

@@ -13,6 +13,7 @@
 /artifacts/cliff-audit-*/
 /artifacts/p0-cliff-stop-build/
 /artifacts/worker-*/
+/artifacts/bunny-probe/
 /artifacts/*-api.txt
 /artifacts/*-checks.txt
 /artifacts/inspect-build.txt

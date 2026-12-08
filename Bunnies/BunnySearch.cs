@@ -3,9 +3,7 @@ using System.Text.Json;
 using ULKHelper.Fates;
 
 namespace ULKHelper.Bunnies;
-internal enum BunnyPointOrigin { Bundled, Calibrated, LocalDiscovery }
-internal sealed record BunnyPoint(uint Territory,string Id,float X,float Y,float? Height = null,
-    bool Exact = false, BunnyPointOrigin Origin = BunnyPointOrigin.Bundled, DateTimeOffset? ObservedAt = null);
+internal sealed record BunnyPoint(uint Territory, string Id, Vector3 Position);
 internal enum BunnyDirection { North, NorthEast, East, SouthEast, South, SouthWest, West, NorthWest }
 internal enum BunnyDistance { FarAway, Far, Near, VeryNear, Here }
 internal sealed record BunnyClue(Vector3 Position,BunnyDistance Distance,string Text,DateTimeOffset Time,BunnyDirection? Direction=null);
@@ -17,7 +15,7 @@ internal interface IBunnyTracker
 {
     BunnySnapshot Snapshot{get;}
     void NoteCarrotUse(Vector3 position, DateTimeOffset now);
-    IReadOnlyList<BunnyPoint> Catalog => [];
+    IReadOnlyList<BunnyPoint> Catalog { get; }
     void Undo();void Reset();void Manual(BunnyDistance distance,BunnyDirection? direction=null);
 }
 internal static class BunnyCatalog
@@ -25,36 +23,10 @@ internal static class BunnyCatalog
     public static BunnyPoint[] Load()
     {
         using var data=typeof(BunnyCatalog).Assembly.GetManifestResourceStream("ULKHelper.Bunnies.points.json")!;
-        return JsonSerializer.Deserialize<BunnyPoint[]>(data)!;
+        var islands = JsonSerializer.Deserialize<Dictionary<uint, Vector3[]>>(data, new JsonSerializerOptions { IncludeFields = true })!;
+        return islands.SelectMany(island => island.Value.Select((position, index) =>
+            new BunnyPoint(island.Key, $"skyeye-{island.Key}-{index + 1:D2}", position))).ToArray();
     }
-}
-internal static class BunnyCalibration
-{
-    public static BunnyPoint? Match(IslandMap map, IReadOnlyList<BunnyPoint> original, Vector3 actual, DateTimeOffset? observedAt = null)
-    {
-        if (!float.IsFinite(actual.X) || !float.IsFinite(actual.Y) || !float.IsFinite(actual.Z)) return null;
-        var position = MapProjection.WorldToMap(actual, map);
-        if (!float.IsFinite(position.X) || !float.IsFinite(position.Y)
-            || position.X is < 1 or > 42 || position.Y is < 1 or > 42) return null;
-        var nearby = original.Where(p => p.Territory == map.Territory)
-            .Select(p => (Point: p, Distance: Distance(map, p, position)))
-            .OrderBy(p => p.Distance).Take(2).ToArray();
-        if (nearby.Length == 0 || nearby[0].Distance > BunnyRules.CandidateRadius
-            || nearby.Length == 2 && nearby[1].Distance - nearby[0].Distance < 1) return null;
-        return nearby[0].Point with { X = position.X, Y = position.Y, Height = actual.Y, Exact = true,
-            Origin = nearby[0].Point.Id.StartsWith("local-", StringComparison.Ordinal) ? BunnyPointOrigin.LocalDiscovery : BunnyPointOrigin.Calibrated,
-            ObservedAt = observedAt ?? DateTimeOffset.UtcNow };
-    }
-
-    public static BunnyPoint Prefer(BunnyPoint bundled, BunnyPoint local)
-    {
-        if (bundled.Exact && !local.Exact) return bundled;
-        if (bundled.Exact && local.Exact && bundled.ObservedAt > local.ObservedAt) return bundled;
-        return local;
-    }
-
-    public static float Distance(IslandMap map, BunnyPoint point, Vector2 other)
-        => Vector2.Distance(new(point.X, point.Y), other) * 2048 / (41 * (map.SizeFactor / 100f));
 }
 
 internal sealed class BunnyProbeClock
@@ -213,23 +185,24 @@ internal sealed class BunnySearch(BunnyPoint[] points)
     {
         if(!listening||island==null||!float.IsFinite(clue.Position.X)||!float.IsFinite(clue.Position.Z))return false;
         // Keep accepting live probes throughout a long hunt; bound the retained history.
-        if(clues.LastOrDefault() is {} old&&clue.Time-old.Time<TimeSpan.FromMilliseconds(300)&&clue.Text==old.Text)return false;
+        if (clues.LastOrDefault() is { } old && (clue.Time < old.Time
+            || clue.Time - old.Time < TimeSpan.FromMilliseconds(300) && clue.Text == old.Text)) return false;
         clue=clue with {Direction=clue.Distance==BunnyDistance.Here?null:clue.Direction??BunnyRules.ParseDirection(clue.Text)};
         if (clues.Count >= 60) clues.RemoveAt(0);
         clues.Add(clue);Recalculate();
-        Status = Conflict ? "固定点位无匹配，已保留线索。" : relaxedDistance
+        Status = Conflict ? "最新提示没有匹配点，等待下一条提示。" : relaxedDistance
             ? $"放宽不远距离后有{candidates.Count}个参考点，等待新线索。"
-            : $"已记录{clues.Count}条线索，剩余{candidates.Count}个候选。";
+            : $"最新提示匹配{candidates.Count}个候选。";
         return true;
     }
-    internal void ReplacePoints(BunnyPoint[] value) { points = value; Recalculate(); }
-    internal void Recalculate()
+    private void Recalculate()
     {
+        var latest = clues.LastOrDefault();
         HashSet<string> Matching(bool relaxed) => island == null ? [] : points.Where(p => p.Territory == island.Territory
-            && clues.All(c => BunnyRules.Matches(MapProjection.MapToWorld(new(p.X,p.Y),island), c, allowObservedNearDistance: relaxed)))
+            && (latest == null || BunnyRules.Matches(p.Position, latest, allowObservedNearDistance: relaxed)))
             .Select(p => p.Id).ToHashSet();
         candidates = Matching(false);
-        relaxedDistance = candidates.Count == 0 && island?.Territory == 763 && clues.Any(c => c.Distance == BunnyDistance.Near);
+        relaxedDistance = candidates.Count == 0 && island?.Territory == 763 && latest?.Distance == BunnyDistance.Near;
         if (relaxedDistance) candidates = Matching(true);
         Conflict=clues.Count>0&&candidates.Count==0;
     }

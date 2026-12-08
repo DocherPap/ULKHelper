@@ -40,7 +40,7 @@ internal sealed partial class AutomationHelpers
     private int bunnyStalls;
     private DateTimeOffset? bunnyCarrotUnavailableSince;
     private bool bunnyGoalHasHeight;
-    private bool bunnyCombatOwned, bunnyCombatEnabled, bunnyDirectionOnly;
+    private bool bunnyCombatOwned, bunnyCombatEnabled;
     private int bunnySyncAttempts, bunnyCarrotFailures, bunnyVeryNearClues;
     private int bunnyLimit;
     private int bunnyMinimumSeconds;
@@ -153,7 +153,6 @@ internal sealed partial class AutomationHelpers
         bunnyStalls = 0;
         bunnyCarrotUnavailableSince = null;
         bunnyGoalHasHeight = false;
-        bunnyDirectionOnly = false;
         bunnySearchCombatPending = bunnySearchAtGoal = false;
         bunnyTreasureCounted = false;
         bunnyHuntStarted = now;
@@ -431,7 +430,6 @@ internal sealed partial class AutomationHelpers
         bunnyStallOrigin = player;
         stalledBunnyTarget = stalledTarget;
         bunnyGoal = null;
-        bunnyDirectionOnly = true;
         lastBunnyClue = now;
         bunnyProbe.Reset(now);
         if (++bunnyStalls <= 3)
@@ -768,7 +766,6 @@ internal sealed partial class AutomationHelpers
 
     private void UpdateBunnyGoal(WorldContext world, Vector3 player, BunnySnapshot snapshot, BunnyClue clue, DateTimeOffset now)
     {
-        if (snapshot.Candidates.Count == 0) bunnyDirectionOnly = true;
         if (bunnyStallOrigin is { } stalledAt && Vector3.Distance(stalledAt, player) > 2)
         {
             bunnyStalls = 0;
@@ -782,19 +779,15 @@ internal sealed partial class AutomationHelpers
         var unknownHeight = true;
         var unique = snapshot.Candidates.Count == 1 ? snapshot.Points.FirstOrDefault(p => snapshot.Candidates.Contains(p.Id)) : null;
         var refineNearby = unique != null && clue.Direction != null && !bunnyTravel.Active && bunnyGoal is { } previousGoal
-            && NavigationRules.Distance(previousGoal, MapProjection.MapToWorld(new(unique.X, unique.Y), island)) <= 1
+            && NavigationRules.Distance(previousGoal, unique.Position) <= 1
             && NavigationRules.Distance(player, previousGoal) <= NavigationRules.BunnyNearbyGroundRadius + 3;
-        var otherFloor = !bunnyDirectionOnly && world.Territory == 763 && unique?.Height is { } known && Math.Abs(player.Y - known) > 5;
+        var otherFloor = bunnyStalls == 0 && world.Territory == 763 && unique != null && Math.Abs(player.Y - unique.Position.Y) > 5;
         // Keep the verified height when the chest is within the current horizontal step.
-        var usePoint = !bunnyDirectionOnly && unique != null && (!refineNearby || otherFloor);
+        var usePoint = bunnyStalls == 0 && unique != null && (!refineNearby || otherFloor);
         if (usePoint && unique != null)
         {
-            goal = MapProjection.MapToWorld(new(unique.X, unique.Y), island);
-            if (unique.Height is { } height)
-            {
-                goal.Y = height;
-                unknownHeight = false;
-            }
+            goal = unique.Position;
+            unknownHeight = false;
         }
         else if (clue.Direction is { } direction)
         {

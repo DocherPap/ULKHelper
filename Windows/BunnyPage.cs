@@ -10,7 +10,6 @@ internal sealed class BunnyPage(IBunnyTracker tracker,Func<uint,string> itemName
     private bool showPoints=settings?.Get("bunny.showPoints",true)??true,showExcluded=settings?.Get("bunny.showExcluded",true)??true;
     private int manualHint,manualDirection;
     private long lastResetVersion=tracker.Snapshot.ResetVersion;
-    private readonly BunnyPoint[] all=BunnyCatalog.Load();
     private readonly HashSet<ushort> selectedBunnyFates = [];
     private int minimumMinutes = Math.Clamp(settings?.Get("bunny.minimumMinutes", 5) ?? 5, 0, 30);
     private int digLimit = Math.Max(0, settings?.Get("bunny.digLimit", 0) ?? 0);
@@ -26,7 +25,7 @@ internal sealed class BunnyPage(IBunnyTracker tracker,Func<uint,string> itemName
     }
     public void DrawSummary(IslandMap map, IAutomationHelpers? automation = null)
     {
-        var state=tracker.Snapshot;var points=(tracker.Catalog.Count > 0 ? tracker.Catalog : all).Count(p=>p.Territory==map.Territory);
+        var state=tracker.Snapshot;var points=tracker.Catalog.Count(p=>p.Territory==map.Territory);
         var current=state.Territory==map.Territory;
         var bunnyFates = map.Fates.Where(f => f.Seed.Bunny).ToArray();
         var running = automation?.BunnyAutomationActive == true;
@@ -92,7 +91,7 @@ internal sealed class BunnyPage(IBunnyTracker tracker,Func<uint,string> itemName
         if(ImGui.BeginPopup("##BunnyDetails"))
         {
             ImGui.PushTextWrapPos(0);
-            ImGui.TextWrapped("胡萝卜按方向和距离筛选。地图正北为基准，参考点周围 5 米圆与线索范围相交即保留。剩 1 点自动插旗。");
+            ImGui.TextWrapped("每次只用最新提示的方向和距离重筛本岛全部点位。地图正北为基准，参考点周围 5 米圆与线索范围相交即保留。严格匹配到唯一点时自动插旗。");
             ImGui.BeginDisabled(!current||!state.Active);
             if(ImGui.CollapsingHeader("手动补记提示"))
             {
@@ -118,7 +117,7 @@ internal sealed class BunnyPage(IBunnyTracker tracker,Func<uint,string> itemName
     public void DrawOverlay(IslandMap map,Vector2 pos,float pixelsPerUv,float zoom,Vector2 uvMin,bool hover,bool dragged)
     {
         if(!showPoints)return;
-        var state=tracker.Snapshot;var points=(tracker.Catalog.Count > 0 ? tracker.Catalog : all).Where(p=>p.Territory==map.Territory).ToArray();
+        var state=tracker.Snapshot;var points=tracker.Catalog.Where(p=>p.Territory==map.Territory).ToArray();
         Vector2 At(Vector2 p)=>pos+(MapProjection.ToUv(p,map.SizeFactor)-uvMin)*pixelsPerUv;
         var draw=ImGui.GetWindowDrawList();var current=map.Territory==state.Territory;
         if(current&&state.Clues.LastOrDefault() is {} clue)
@@ -142,7 +141,7 @@ internal sealed class BunnyPage(IBunnyTracker tracker,Func<uint,string> itemName
         {
             var p=points[i];var candidate=!current||state.Clues.Count==0||state.Candidates.Contains(p.Id);
             if(!candidate&&!showExcluded)continue;
-            var mark=At(new(p.X,p.Y));var unique=current&&state.Candidates.Count==1&&state.Candidates.Contains(p.Id);
+            var mark=At(MapProjection.WorldToMap(p.Position,map));var unique=current&&state.Candidates.Count==1&&state.Candidates.Contains(p.Id);
             var color=unique?0xFF55FF55u:candidate?0xFF20CFFFu:0x70888888u;
             var radius = (unique ? 7 : candidate ? 4 : 2) * .6f;
             if (highlightTreasure && candidate)
@@ -155,6 +154,12 @@ internal sealed class BunnyPage(IBunnyTracker tracker,Func<uint,string> itemName
             if(candidate&&zoom>=2)draw.AddText(mark+new Vector2(7,-7),ImGui.GetColorU32(0xFFFFFFFF),(i+1).ToString());
             if(hover&&Vector2.Distance(mark,ImGui.GetIO().MousePos)<9)tooltip=p;
         }
-        if(tooltip!=null&&!dragged){ImGui.BeginTooltip();ImGui.TextUnformatted($"{(tooltip.Exact ? "已校准挖宝点" : "参考挖宝点")} ({tooltip.X:0.###}, {tooltip.Y:0.###})");ImGui.EndTooltip();}
+        if (tooltip != null && !dragged)
+        {
+            var coordinate = MapProjection.WorldToMap(tooltip.Position, map);
+            ImGui.BeginTooltip();
+            ImGui.TextUnformatted($"SkyEye 挖宝点 ({coordinate.X:0.###}, {coordinate.Y:0.###}) · 高度 {tooltip.Position.Y:0.###}");
+            ImGui.EndTooltip();
+        }
     }
 }

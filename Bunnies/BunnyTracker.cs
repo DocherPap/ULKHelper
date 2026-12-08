@@ -14,12 +14,7 @@ internal sealed class BunnyTracker : IBunnyTracker, IDisposable
     private readonly IFramework framework;private readonly IClientState client;private readonly IObjectTable objects;
     private readonly IPlayerState player;private readonly IChatGui chat;private readonly IFateMapProvider maps;
     private readonly IPluginLog log;
-    private readonly SettingsStore settings;
-    private readonly BunnyPoint[] originalPoints = BunnyCatalog.Load();
-    private BunnyPoint[] points;
-    private volatile IReadOnlyList<BunnyPoint> catalog = [];
-    private readonly Dictionary<string, BunnyPoint> calibrated = new(StringComparer.Ordinal);
-    private const string CalibrationKey = "bunny.calibratedPoints";
+    private readonly BunnyPoint[] points = BunnyCatalog.Load();
     private readonly Dictionary<ulong, BunnyChestSighting> chests = [];
     private BunnyClue? discoveredChest;
     private BunnyChestSighting? treasureChest;
@@ -28,6 +23,7 @@ internal sealed class BunnyTracker : IBunnyTracker, IDisposable
     private readonly ConcurrentQueue<Action> commands=new();
     private sealed record Frame(uint Territory,uint Map,ulong Character,Vector3 Position,DateTimeOffset Time,bool Buff,bool RecentBuff,long Generation);
     private long generation,resetVersion;private int flagAttempts;private DateTimeOffset nextFlag;private bool currentBuff;
+    private string? flagTargetId;
     private volatile Frame? lastFrame;
     private Frame? carrotUse;
     public void NoteCarrotUse(Vector3 position, DateTimeOffset now)
@@ -39,31 +35,10 @@ internal sealed class BunnyTracker : IBunnyTracker, IDisposable
     private DateTimeOffset? lastTreasureAt;
     private volatile BunnySnapshot snapshot=new(0,false,null,[],new HashSet<string>(),[],"等待幸福兔状态。");
     public BunnySnapshot Snapshot=>snapshot;
-    public IReadOnlyList<BunnyPoint> Catalog => catalog;
-    public BunnyTracker(IFramework framework,IClientState client,IObjectTable objects,IPlayerState player,IChatGui chat,IFateMapProvider maps,IPluginLog log,SettingsStore settings)
+    public IReadOnlyList<BunnyPoint> Catalog => points;
+    public BunnyTracker(IFramework framework,IClientState client,IObjectTable objects,IPlayerState player,IChatGui chat,IFateMapProvider maps,IPluginLog log)
     {
         this.framework=framework;this.client=client;this.objects=objects;this.player=player;this.chat=chat;this.maps=maps;this.log=log;
-        this.settings = settings;
-        points = originalPoints.ToArray();
-        foreach (var point in settings.Get<BunnyPoint[]>(CalibrationKey, []))
-        {
-            if (point == null || point.Height is not { } height || !float.IsFinite(height)
-                || !float.IsFinite(point.X) || !float.IsFinite(point.Y) || point.X is < 1 or > 42 || point.Y is < 1 or > 42) continue;
-            var index = Array.FindIndex(originalPoints, p => p.Id == point.Id && p.Territory == point.Territory);
-            var map = maps.Islands.FirstOrDefault(m => m.Territory == point.Territory);
-            if (map == null || string.IsNullOrEmpty(point.Id)) continue;
-            // Older saved calibrations already came from a uniquely observed chest.
-            var precise = point with { Exact = true, Origin = point.Id.StartsWith("local-", StringComparison.Ordinal)
-                ? BunnyPointOrigin.LocalDiscovery : BunnyPointOrigin.Calibrated };
-            if (index < 0)
-            {
-                if (!point.Id.StartsWith("local-", StringComparison.Ordinal) || calibrated.ContainsKey(point.Id)) continue;
-                points = [..points, precise];
-            }
-            else points[index] = BunnyCalibration.Prefer(points[index], precise);
-            calibrated[point.Id] = index < 0 ? precise : points[index];
-        }
-        catalog = points.ToArray();
         search = new(points);
         framework.Update += Tick;
         chat.ChatMessage += Chat;
@@ -121,23 +96,32 @@ internal sealed class BunnyTracker : IBunnyTracker, IDisposable
                     else search.Add(hint.Clue);
                 }
             if (map != null && local is { IsDead: false } && (buff || discoveredChest != null))
-                ObserveChest(map, now, startingHunt);
+                ObserveChest(now, startingHunt);
             if(!buff&&wasBuff){generation++;resetVersion++;flagAttempts=0;nextFlag=default;search.End();}
             lastFrame=local==null?null:new(client.TerritoryType,client.MapId,player.ContentId,local.Position,now,buff,
                 now-buffSeen<TimeSpan.FromSeconds(1),generation);
-            if(flagAttempts<3&&now>=nextFlag&&search.Unique() is {} unique&&map!=null&&local is {IsDead:false}&&buff)
+            if(search.Unique() is {} unique&&map!=null&&local is {IsDead:false}&&buff)
             {
-                flagAttempts++;nextFlag=now.AddSeconds(1);
-                var agent=AgentMap.Instance();
-                if(agent!=null){agent->SetFlagMapMarker(map.Territory,map.MapId,MapProjection.MapToWorld(new(unique.X,unique.Y),map));if(agent->FlagMarkerCount>0)search.Marked(unique);}
-                if(flagAttempts>=3&&search.Flagged!=unique.Id)search.FlagFailed();
+                if (flagTargetId != unique.Id)
+                {
+                    flagTargetId = unique.Id;
+                    flagAttempts = 0;
+                    nextFlag = default;
+                }
+                if (flagAttempts < 3 && now >= nextFlag)
+                {
+                    flagAttempts++;nextFlag=now.AddSeconds(1);
+                    var agent=AgentMap.Instance();
+                    if(agent!=null){agent->SetFlagMapMarker(map.Territory,map.MapId,unique.Position);if(agent->FlagMarkerCount>0)search.Marked(unique);}
+                    if(flagAttempts>=3&&search.Flagged!=unique.Id)search.FlagFailed();
+                }
             }
             wasBuff=buff;
             snapshot=new(client.TerritoryType,search.Active,local?.Position,points.Where(p=>p.Territory==client.TerritoryType).ToArray(),search.Candidates,search.Clues,search.Status,search.Conflict,search.Flagged,resetVersion,lastTreasureAt,treasureChest);
         }
         catch(Exception ex){search.Clear("读取兔子状态失败，已清空本轮推断。");lastFrame=null;log.Warning(ex,"兔子挖宝状态更新失败");}
     }
-    private void ObserveChest(IslandMap map, DateTimeOffset now, bool startingHunt)
+    private void ObserveChest(DateTimeOffset now, bool startingHunt)
     {
         foreach (var obj in objects)
         {
@@ -150,38 +134,10 @@ internal sealed class BunnyTracker : IBunnyTracker, IDisposable
 
         if (discoveredChest is not { } clue) return;
         var matches = chests.Values.Where(chest => BunnyRules.MatchesDiscoveredChest(chest, clue)).Take(2).ToArray();
-        // Publish the exact object as soon as it is identified. Keep its recorded position
-        // for calibration even if the automation opens it before the observation window ends.
         treasureChest = matches.Length == 1 ? matches[0] : null;
         if (now - clue.Time < TimeSpan.FromMilliseconds(750)) return;
         if (matches.Length == 0 && now - clue.Time < TimeSpan.FromSeconds(2)) return;
         discoveredChest = null;
-        if (matches.Length != 1)
-        {
-            log.Debug("幸福兔箱点未校准：符合发现时间与距离的箱体数 {Count}。", matches.Length);
-            return;
-        }
-        var actual = matches[0].Position;
-        var coordinate = MapProjection.WorldToMap(actual, map);
-        if (coordinate.X is < 1 or > 42 || coordinate.Y is < 1 or > 42) return;
-        var corrected = BunnyCalibration.Match(map, points, actual, now);
-        if (corrected == null)
-        {
-            if (points.Any(p => p.Territory == map.Territory
-                && BunnyCalibration.Distance(map, p, coordinate) <= BunnyRules.CandidateRadius)) return;
-            corrected = new BunnyPoint(map.Territory, "local-" + Guid.NewGuid().ToString("N"), coordinate.X, coordinate.Y, actual.Y,
-                Exact: true, Origin: BunnyPointOrigin.LocalDiscovery, ObservedAt: now);
-            points = [..points, corrected];
-        }
-        var index = Array.FindIndex(points, p => p.Id == corrected.Id && p.Territory == corrected.Territory);
-        if (index < 0) return;
-        points[index] = calibrated[corrected.Id] = corrected;
-        search.ReplacePoints(points);
-        catalog = points.ToArray();
-        settings.Put(CalibrationKey, calibrated.Values.ToArray());
-        settings.Flush();
-        log.Information("幸福兔箱点校准：岛 {Territory}，参考点 {Point}，实际地图坐标 {X:F3}, {Y:F3}。",
-            corrected.Territory, corrected.Id, corrected.X, corrected.Y);
     }
 
     public void Dispose(){framework.Update-=Tick;chat.ChatMessage-=Chat;lastFrame=null;search.Clear();while(incoming.TryDequeue(out _)){}while(commands.TryDequeue(out _)){};}

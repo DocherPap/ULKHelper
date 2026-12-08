@@ -56,7 +56,7 @@ public sealed class Plugin : IDalamudPlugin
         fateTracker = new(dataManager, framework, clientState, objects, fates, gameGui, log, scanner, playerState, chat, party, conditions, settings);
         automation.ElementalMaps = fateTracker;
         fateTracker.RecordsCleared += automation.ClearTriggerRecords;
-        bunnies=new(framework,clientState,objects,playerState,chat,fateTracker,log,settings);
+        bunnies=new(framework,clientState,objects,playerState,chat,fateTracker,log);
         automation.AttachBunnyTracker(bunnies);
         mainWindow = new(inventoryTracker, automation, weatherZones, fateTracker, new GameMapTextures(textures), weatherError, settings, new LogosPage(id=>dataManager.GetExcelSheet<Lumina.Excel.Sheets.Item>()!.GetRow(id).Name.ExtractText(), id=>dataManager.GetExcelSheet<Lumina.Excel.Sheets.Action>()!.GetRow(id).Name.ExtractText(), () => objects.LocalPlayer is {} player ? new LogosWorld(player.CurrentWorld.RowId,player.CurrentWorld.Value.Name.ExtractText(),player.CurrentWorld.Value.DataCenter.Value.Name.ExtractText()) : null, logos, settings,()=>logosInventory.Snapshot), new BunnyPage(bunnies,id=>dataManager.GetExcelSheet<Lumina.Excel.Sheets.Item>()!.GetRow(id).Name.ExtractText(),settings));
         windows.AddWindow(mainWindow);
